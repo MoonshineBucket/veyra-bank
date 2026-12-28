@@ -45,7 +45,7 @@ jobs:
           pnpm --filter @veyra/mobile exec expo export --platform android --platform ios --max-workers 2
       - name: Exercise the production web build against the demo API
         run: |
-          pnpm --filter @veyra/web exec playwright install --with-deps chromium
+          pnpm --filter @veyra/web exec playwright install --with-deps --no-shell chromium
           docker compose --profile demo up -d --wait
           pnpm --filter @veyra/web exec next start --hostname 127.0.0.1 --port 3000 &
           web=$!

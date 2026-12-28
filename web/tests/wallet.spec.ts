@@ -315,6 +315,9 @@ test('an empty web push shows no details and a click opens the inbox', async ({ 
     return (await navigator.serviceWorker.ready).scope
   })
   await expect.poll(() => registrations.has(scope)).toBe(true)
+  await expect
+    .poll(() => page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state))
+    .toBe('activated')
   await session.send('ServiceWorker.deliverPushMessage', {
     origin: new URL(scope).origin,
     registrationId: registrations.get(scope)!,
