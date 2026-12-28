@@ -1,20 +1,26 @@
 package com.veyra.bank.transfer;
 
+import com.veyra.bank.account.Account;
 import com.veyra.bank.account.WalletAccounts;
 import com.veyra.bank.auth.Customers;
 import com.veyra.bank.card.Cards;
 import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Bookings.Booking;
+import com.veyra.bank.ledger.Exchange;
 import com.veyra.bank.ledger.Ledger;
+import com.veyra.bank.live.WalletChanged;
 import com.veyra.bank.transfer.TransferController.Kind;
 import com.veyra.bank.transfer.TransferController.Request;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -25,14 +31,12 @@ import static org.springframework.http.HttpStatus.*;
 @RequiredArgsConstructor
 class TransferService {
 
-    private static final UUID DEMO_FUNDER = new UUID(0, 2);
-    private static final UUID DEMO_MERCHANT = new UUID(0, 3);
-
     private final Customers customers;
     private final WalletAccounts accounts;
     private final Bookings bookings;
     private final Ledger ledger;
     private final Cards cards;
+    private final ApplicationEventPublisher events;
 
     @Transactional
     public UUID submit(UUID owner, UUID key, Request request) {
@@ -40,53 +44,78 @@ class TransferService {
         if (amount.signum() <= 0 || amount.compareTo(new BigDecimal("1000000.00")) > 0) {
             throw new ResponseStatusException(BAD_REQUEST, "invalid_amount");
         }
-        // Serialize retries by customer even when a client reuses a key with another source account.
         customers.lockForRequest(owner);
-        if (!accounts.owns(owner, request.accountId())) {
-            throw new ResponseStatusException(NOT_FOUND, "account_not_found");
-        }
-
+        var mine = accounts.forOwner(owner);
+        var account = find(mine, request.accountId());
         var previous = bookings.previous(owner, key);
         var id = previous.map(Booking::id).orElseGet(UUID::randomUUID);
-        var posting = posting(owner, id, request, amount);
+        var posting = posting(owner, id, request, amount, account, mine);
         if (previous.isPresent()) {
             if (!previous.get().equals(posting)) throw new ResponseStatusException(CONFLICT, "key_reused");
             return id;
         }
 
         accounts.lockPair(posting.sourceId(), posting.destinationId());
-        if (request.kind() == Kind.PURCHASE && cards.isFrozenForPayment(posting.sourceId())) {
-            throw new ResponseStatusException(CONFLICT, "card_frozen");
-        }
-        if (request.kind() != Kind.TOP_UP && ledger.statementFor(posting.sourceId()).balance().compareTo(amount) < 0) {
+        boolean purchase = request.kind() == Kind.PURCHASE;
+        if (purchase) checkCard(account.id(), amount);
+        if (request.kind() != Kind.TOP_UP && ledger.statementFor(account.id()).balance().compareTo(amount) < 0) {
             throw new ResponseStatusException(CONFLICT, "insufficient_funds");
         }
-        bookings.book(owner, key, posting);
+        if (request.kind() == Kind.EXCHANGE) {
+            var target = find(mine, request.destinationId()).currency();
+            var converted = Exchange.convert(amount, account.currency(), target);
+            if (converted.signum() == 0) throw new ResponseStatusException(BAD_REQUEST, "exchange_too_small");
+            bookings.exchange(owner, key, posting, account.currency(), target, converted);
+        } else {
+            var bonus = purchase ? Exchange.convert(amount, account.currency(), "RUB")
+                    .movePointLeft(2).setScale(2, RoundingMode.DOWN) : BigDecimal.ZERO;
+            bookings.book(owner, key, posting, purchase, bonus);
+        }
+        events.publishEvent(new WalletChanged(owner));
+        if (request.kind() == Kind.USER) accounts.owner(posting.destinationId())
+                .ifPresent(recipient -> events.publishEvent(new WalletChanged(recipient)));
         return id;
     }
 
-    private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount) {
-        var account = request.accountId();
-        if ((request.kind() == Kind.OWN) != (request.destinationId() != null)
-                || (request.kind() == Kind.USER) != (request.username() != null)) {
+    private void checkCard(UUID id, BigDecimal amount) {
+        var card = cards.lockForPayment(id);
+        if (card.frozen()) throw new ResponseStatusException(CONFLICT, "card_frozen");
+        String limit = card.dailyLimit();
+        if (limit != null && bookings.spentToday(id).add(amount).compareTo(new BigDecimal(limit)) > 0) {
+            throw new ResponseStatusException(CONFLICT, "limit_exceeded");
+        }
+    }
+
+    private Account find(List<Account> mine, UUID id) {
+        return mine.stream().filter(a -> a.id().equals(id)).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "account_not_found"));
+    }
+
+    private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
+        boolean own = request.kind() == Kind.OWN || request.kind() == Kind.EXCHANGE;
+        if (own != (request.destinationId() != null) || (request.kind() == Kind.USER) != (request.username() != null)) {
             throw new ResponseStatusException(BAD_REQUEST, "invalid_recipient");
         }
         return switch (request.kind()) {
-            case OWN -> {
-                if (account.equals(request.destinationId()) || !accounts.owns(owner, request.destinationId())) {
+            case OWN, EXCHANGE -> {
+                Account target = find(mine, request.destinationId());
+                boolean fx = request.kind() == Kind.EXCHANGE;
+                if (account.id().equals(target.id()) || fx == account.currency().equals(target.currency())) {
                     throw new ResponseStatusException(BAD_REQUEST, "invalid_recipient");
                 }
-                yield new Booking(id, account, request.destinationId(), amount, "Между своими счетами");
+                yield new Booking(id, account.id(), target.id(), amount,
+                        fx ? "Обмен " + account.currency() + " → " + target.currency() : "Между своими счетами");
             }
             case USER -> {
+                if (!account.currency().equals("RUB")) throw new ResponseStatusException(BAD_REQUEST, "rub_only");
                 if (customers.get(owner).guest()) throw new ResponseStatusException(FORBIDDEN, "login_required");
                 var recipient = customers.registeredId(request.username().toLowerCase(Locale.ROOT))
                         .filter(other -> !other.equals(owner)).flatMap(accounts::current)
                         .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "recipient_not_found"));
-                yield new Booking(id, account, recipient, amount, "Перевод Veyra");
+                yield new Booking(id, account.id(), recipient, amount, "Перевод Veyra");
             }
-            case TOP_UP -> new Booking(id, DEMO_FUNDER, account, amount, "Пополнение");
-            case PURCHASE -> new Booking(id, account, DEMO_MERCHANT, amount, "Покупка по карте");
+            case TOP_UP -> new Booking(id, Exchange.settlement(account.currency()), account.id(), amount, "Пополнение");
+            case PURCHASE -> new Booking(id, account.id(), Exchange.merchant(account.currency()), amount, "Покупка по карте");
         };
     }
 }

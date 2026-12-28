@@ -11,7 +11,7 @@ class ModularityTest {
     void enforcesModuleBoundaries() {
         var modules = ApplicationModules.of(VeyraBankApplication.class);
         assertThat(modules.stream().map(module -> module.getIdentifier().toString()))
-                .contains("account", "ledger", "demo", "auth", "card", "transfer");
+                .contains("account", "ledger", "demo", "auth", "card", "transfer", "live", "products");
         modules.verify();
     }
 }

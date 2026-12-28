@@ -26,7 +26,7 @@ class SecurityConfig {
                 .requestCache(cache -> cache.disable())
                 .logout(logout -> logout.disable())
                 .authorizeHttpRequests(routes -> routes
-                        .requestMatchers(HttpMethod.GET, "/api/v1/demo/statement").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/demo/statement", "/wallet-live").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/demo", "/api/v1/auth/register",
                                 "/api/v1/auth/login").permitAll()
                         .requestMatchers("/api/v1/**").authenticated()

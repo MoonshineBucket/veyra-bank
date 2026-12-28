@@ -3,6 +3,7 @@ package com.veyra.bank.demo;
 import com.veyra.bank.account.WalletAccounts;
 import com.veyra.bank.auth.CustomerCreated;
 import com.veyra.bank.card.Cards;
+import com.veyra.bank.card.Card.Design;
 import com.veyra.bank.ledger.Bookings;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -28,8 +29,10 @@ class DemoWalletFactory {
     void provision(CustomerCreated event) {
         var current = accounts.open(event.id(), CURRENT, "Основной счёт");
         var savings = accounts.open(event.id(), SAVINGS, "Накопительный");
-        cards.issue(current, "4821");
-        cards.issue(savings, "9064");
+        cards.issue(current, "4821", Design.IRIS);
+        cards.issue(savings, "9064", Design.LAGOON);
+        cards.issue(accounts.open(event.id(), FOREIGN, "Долларовый счёт", "USD"), "3145", Design.COBALT);
+        cards.issue(accounts.open(event.id(), FOREIGN, "Счёт в евро", "EUR"), "7680", Design.SUNSET);
 
         var employer = new UUID(0, 2);
         var shop = new UUID(0, 3);

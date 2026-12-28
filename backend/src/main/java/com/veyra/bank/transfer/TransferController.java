@@ -22,7 +22,7 @@ class TransferController {
         return new Receipt(transfers.submit(UUID.fromString(user.getName()), key, request));
     }
 
-    enum Kind { OWN, USER, TOP_UP, PURCHASE }
+    enum Kind { OWN, USER, TOP_UP, PURCHASE, EXCHANGE }
 
     record Request(@NotNull Kind kind, @NotNull UUID accountId, UUID destinationId,
                    @Pattern(regexp = "[A-Za-z][A-Za-z0-9_]{2,23}") String username,

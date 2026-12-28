@@ -162,4 +162,139 @@ class WalletApiTest {
         }
         assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("10419.50");
     }
+
+    @Autowired org.springframework.jdbc.core.simple.JdbcClient jdbc;
+
+    private JsonNode wallet(String auth) throws Exception {
+        return body(mvc.perform(get("/api/v1/wallet").header("Authorization", auth)));
+    }
+
+    private ResultActions product(String auth, UUID key, String payload) throws Exception {
+        return mvc.perform(post("/api/v1/products").header("Authorization", auth)
+                .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(payload));
+    }
+
+    @Test
+    void exchangePostsTwoBalancedCurrencyLegsExactlyOnce() throws Exception {
+        var auth = session("demo", null);
+        var before = accounts(auth);
+        assertThat(before.at("/2/account/currency").asString()).isEqualTo("USD");
+        assertThat(before.at("/3/account/currency").asString()).isEqualTo("EUR");
+        var fx = """
+                {"kind":"EXCHANGE","accountId":"%s","destinationId":"%s","amount":"900.20"}
+                """.formatted(id(before, 0), id(before, 2));
+        var key = UUID.randomUUID();
+        var result = body(transfer(auth, key, fx));
+        assertThat(body(transfer(auth, key, fx))).isEqualTo(result);
+        var after = accounts(auth);
+        assertThat(after.at("/0/balance").asString()).isEqualTo("79519.30");
+        assertThat(after.at("/2/balance").asString()).isEqualTo("10.00");
+        transfer(auth, key, fx.replace(id(before, 2), id(before, 3))).andExpect(status().isConflict());
+        transfer(auth, UUID.randomUUID(), fx.replace("900.20", "0.01")).andExpect(status().isBadRequest());
+        transfer(auth, UUID.randomUUID(), fx.replace("EXCHANGE", "OWN")).andExpect(status().isBadRequest());
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("79519.30");
+    }
+
+    @Test
+    void designsArePersistedAndIssuanceCanBeRetried() throws Exception {
+        var auth = session("demo", null);
+        var key = UUID.randomUUID();
+        var command = """
+                {"action":"ISSUE","currency":"EUR","design":"SUNSET"}
+                """;
+        var issued = body(product(auth, key, command));
+        assertThat(body(product(auth, key, command))).isEqualTo(issued);
+        product(auth, key, command.replace("EUR", "RUB")).andExpect(status().isConflict());
+        var result = accounts(auth);
+        assertThat(result.size()).isEqualTo(5);
+        assertThat(result.at("/4/account/id")).isEqualTo(issued.path("id"));
+        assertThat(result.at("/4/card/design").asString()).isEqualTo("SUNSET");
+        assertThat(result.at("/4/balance").asString()).isEqualTo("0.00");
+    }
+
+    @Test
+    void dailyLimitAndCashbackApplyOnlyToSettledPurchases() throws Exception {
+        var auth = session("demo", null);
+        var account = id(accounts(auth), 0);
+        mvc.perform(put("/api/v1/accounts/{id}/limit", account).header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":\"150.00\"}"))
+                .andExpect(status().isNoContent());
+        String order = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"100.00"}
+                """.formatted(account);
+        UUID key = UUID.randomUUID();
+        body(transfer(auth, key, order));
+        body(transfer(auth, key, order));
+        transfer(auth, UUID.randomUUID(), order).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("limit_exceeded"));
+        var result = wallet(auth);
+        assertThat(result.at("/accounts/0/spentToday").asString()).isEqualTo("100.00");
+        assertThat(result.at("/rewards").asString()).isEqualTo("1.00");
+        var redeem = "{\"action\":\"REDEEM\"}";
+        body(product(auth, UUID.randomUUID(), redeem));
+        product(auth, UUID.randomUUID(), redeem).andExpect(status().isConflict());
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80320.50");
+    }
+
+    @Test
+    void aZeroLimitCanBeRemovedOnlyByTheCardOwner() throws Exception {
+        var owner = session("demo", null);
+        var other = session("demo", null);
+        var account = id(accounts(owner), 0);
+        String url = "/api/v1/accounts/" + account + "/limit";
+        mvc.perform(put(url).header("Authorization", owner)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":\"0\"}"))
+                .andExpect(status().isNoContent());
+        mvc.perform(put(url).header("Authorization", other)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":\"NONE\"}"))
+                .andExpect(status().isNotFound());
+        String purchase = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"0.01"}
+                """.formatted(account);
+        transfer(owner, UUID.randomUUID(), purchase).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("limit_exceeded"));
+        mvc.perform(put(url).header("Authorization", owner)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":\"NONE\"}"))
+                .andExpect(status().isNoContent());
+        transfer(owner, UUID.randomUUID(), purchase).andExpect(status().isOk());
+    }
+
+    @Test
+    void goalReservesFundsAndOnlyTheOwnerCanReturnThem() throws Exception {
+        var auth = session("demo", null);
+        var plan = body(product(auth, UUID.randomUUID(), """
+                {"action":"GOAL","title":"Поездка","amount":"1000"}
+                """)).path("id").asString();
+        String save = """
+                {"action":"SAVE","amount":"700","planId":"%s"}
+                """.formatted(plan);
+        body(product(auth, UUID.randomUUID(), save));
+        product(auth, UUID.randomUUID(), save).andExpect(status().isConflict());
+        var result = wallet(auth);
+        assertThat(result.at("/accounts/0/balance").asString()).isEqualTo("79719.50");
+        assertThat(result.at("/plans/0/balance").asString()).isEqualTo("700.00");
+        var close = "{\"action\":\"CLOSE\",\"planId\":\"" + plan + "\"}";
+        product(session("demo", null), UUID.randomUUID(), close).andExpect(status().isNotFound());
+        body(product(auth, UUID.randomUUID(), close));
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80419.50");
+    }
+
+    @Test
+    void depositsPayInterestOnlyAfterMaturity() throws Exception {
+        var auth = session("demo", null);
+        for (boolean matured : List.of(false, true)) {
+            var id = body(product(auth, UUID.randomUUID(), """
+                    {"action":"DEPOSIT","amount":"36500"}
+                    """)).path("id").asString();
+            if (matured) {
+                jdbc.sql("update savings_plan set maturity = now() - interval '1 minute' where id=?")
+                        .param(UUID.fromString(id)).update();
+            }
+            var key = UUID.randomUUID();
+            var close = "{\"action\":\"CLOSE\",\"planId\":\"" + id + "\"}";
+            body(product(auth, key, close));
+            body(product(auth, key, close));
+            assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo(matured ? "80779.50" : "80419.50");
+        }
+    }
 }
