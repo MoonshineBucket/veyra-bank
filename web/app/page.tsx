@@ -1,7 +1,14 @@
 'use client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { PdfButton } from './pdf'
+import { QR, Calendar } from './payments'
+import { points, type PayCode } from '@veyra/api-client'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  QrCode,
+  CalendarDays,
+  Sun,
+  Moon,
   Bell,
   Bookmark,
   Settings2,
@@ -44,6 +51,8 @@ import { Inbox, Preferences, Templates } from './personal'
 import { category, date, List, Spending, Analytics } from './operations'
 
 type Panel =
+  | 'qr'
+  | 'schedules'
   | 'preferences'
   | 'inbox'
   | 'templates'
@@ -102,6 +111,15 @@ function Dashboard() {
   const [privacy, override] = useState<{ owner: string; hidden: boolean }>()
   const [template, preset] = useState<Template>()
   const [creating, create] = useState(false)
+  const [payCode, scan] = useState<PayCode>()
+  const [planMode, plan] = useState(false)
+  const [light, setLight] = useState(false)
+  useEffect(() => {
+    setLight(localStorage.getItem('veyra-theme') === 'light')
+  }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = light ? 'light' : 'dark'
+  }, [light])
   const [period, choosePeriod] = useState<Period>(7)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [op, detail] = useState<Operation | null>(null)
@@ -142,6 +160,8 @@ function Dashboard() {
     return () => navigator.serviceWorker?.removeEventListener('message', clicked)
   }, [owner, refetch])
   function open(p: Panel | null) {
+    scan(undefined)
+    plan(false)
     preset(undefined)
     create(false)
     setError('')
@@ -310,6 +330,16 @@ function Dashboard() {
                 Оплатить
               </button>
             </div>
+            <div className="utilities">
+              <button onClick={() => open('qr')}>
+                <QrCode size={17} />
+                Оплата по QR
+              </button>
+              <button onClick={() => open('schedules')}>
+                <CalendarDays size={17} />
+                По расписанию
+              </button>
+            </div>
           </div>
           <div className="carousel">
             <button className="arrow" aria-label="Предыдущая карта" onClick={() => move(-1)}>
@@ -372,7 +402,11 @@ function Dashboard() {
           <button onClick={() => open('rewards')}>
             <Gift />
             <span>
-              Кешбэк<small>{hidden ? '••••' : money(wallet.rewards)} · 1% за покупки</small>
+              Кешбэк
+              <small>
+                {hidden ? '••••' : points(wallet.rewards, false)} · до{' '}
+                {Math.max(...wallet.cashback.offers.map((o) => o.rate))}%
+              </small>
             </span>
             <ChevronRight />
           </button>
@@ -400,9 +434,16 @@ function Dashboard() {
         <footer>Veyra Bank · Демонстрационный режим · Все средства виртуальные</footer>
       </main>
       {panel && (
-        <Modal key={panel} wide={panel === 'history' || panel === 'analytics'} close={close}>
+        <Modal
+          key={panel}
+          wide={panel === 'rewards' || panel === 'history' || panel === 'analytics'}
+          close={close}
+        >
           {action && (
             <ActionForm
+              program={wallet.cashback}
+              payCode={payCode}
+              planMode={planMode}
               template={template}
               creating={creating}
               templates={() => open('templates')}
@@ -415,6 +456,29 @@ function Dashboard() {
               onDone={refresh}
               close={close}
               login={() => open('auth')}
+            />
+          )}
+          {panel === 'qr' && (
+            <QR
+              username={customer.username}
+              login={() => open('auth')}
+              pay={(code) => {
+                if (currency !== 'RUB') show(0)
+                open('USER')
+                scan(code)
+              }}
+            />
+          )}
+          {panel === 'schedules' && (
+            <Calendar
+              wallet={wallet}
+              hidden={hidden}
+              refresh={refresh}
+              create={() => {
+                if (currency !== 'RUB') show(0)
+                open('OWN')
+                plan(true)
+              }}
             />
           )}
           {panel === 'preferences' && (
@@ -450,6 +514,7 @@ function Dashboard() {
           {panel === 'history' && (
             <>
               <h2>История операций</h2>
+              <PdfButton accountId={current.account.id} />
               <p className="muted">{current.account.name} · до 20 последних операций</p>
               <List
                 currency={currency}
@@ -491,7 +556,13 @@ function Dashboard() {
               <div className="field">
                 Дата<b>{date(op.bookedAt, true)}</b>
               </div>
+              {op.cashback != null && (
+                <div className="reward-line">
+                  Кешбэк · {op.rate}%<b>{hidden ? '••••' : points(op.cashback)}</b>
+                </div>
+              )}
               <p className="muted">Демооперация · {op.id}</p>
+              <PdfButton accountId={current.account.id} id={op.id} />
               <button className="secondary full" onClick={() => open('history')}>
                 К истории
               </button>
@@ -509,7 +580,19 @@ function Dashboard() {
           )}
           {panel === 'issue' && <Issue {...base} />}
           {panel === 'savings' && <Savings {...base} />}
-          {panel === 'rewards' && <Rewards {...base} />}
+          {panel === 'rewards' && (
+            <Rewards
+              refresh={refresh}
+              key={
+                wallet.cashback.month +
+                wallet.cashback.offers
+                  .filter((o) => o.selected)
+                  .map((o) => o.id)
+                  .join()
+              }
+              {...base}
+            />
+          )}
           {panel === 'profile' && (
             <>
               <CircleUserRound className="title-icon" />
@@ -527,6 +610,16 @@ function Dashboard() {
               <button className="secondary full" onClick={() => open('preferences')}>
                 <Settings2 size={18} />
                 Настройки профиля
+              </button>
+              <button
+                className="secondary full"
+                onClick={() => {
+                  localStorage.setItem('veyra-theme', light ? 'dark' : 'light')
+                  setLight(!light)
+                }}
+              >
+                {light ? <Moon size={18} /> : <Sun size={18} />}
+                {light ? 'Тёмная тема' : 'Светлая тема'}
               </button>
               <button disabled={busy} className="secondary full" onClick={() => run(api.logout, true)}>
                 <LogOut size={18} />

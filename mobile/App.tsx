@@ -24,7 +24,17 @@ import { listen } from './push'
 import { Personal, Analytics } from './Personal'
 import { Products, tones, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
+import { Appearance, useTheme } from './Appearance'
+import { LockGate, LockSettings, useSecurity } from './Lock'
+import { Calendar, QR, exportPDF } from './Payments'
 import {
+  activeRate,
+  points,
+  previewPoints,
+  frequencies,
+  localDate,
+  scheduledDate,
+  type Frequency,
   adjacent,
   swipeStep,
   ApiError,
@@ -51,6 +61,9 @@ const base =
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
 type Screen =
+  | 'qr'
+  | 'schedules'
+  | 'security'
   | 'preferences'
   | 'inbox'
   | 'templates'
@@ -72,6 +85,7 @@ function Button({
   main?: boolean
   disabled?: boolean
 }) {
+  const s = appStyles(useTheme().light)
   return (
     <Pressable
       accessibilityRole="button"
@@ -79,12 +93,36 @@ function Button({
       onPress={onPress}
       style={({ pressed }) => [s.button, main && s.primary, (pressed || disabled) && s.dim]}
     >
-      <Text style={s.buttonText}>{label}</Text>
+      <Text style={[s.buttonText, main && { color: 'white' }]}>{label}</Text>
     </Pressable>
   )
 }
 
 export default function App() {
+  async function signOut() {
+    const token = await SecureStore.getItemAsync(key)
+    await SecureStore.deleteItemAsync(key)
+    if (token)
+      void client(base, token)
+        .logout()
+        .catch(() => {})
+  }
+  return (
+    <Appearance>
+      <LockGate signOut={signOut}>
+        <WalletApp />
+      </LockGate>
+    </Appearance>
+  )
+}
+function WalletApp() {
+  const security = useSecurity()
+  const { light, toggle } = useTheme()
+  const s = appStyles(light)
+  const [purchase, choose] = useState('')
+  const [planMode, plan] = useState(false)
+  const [when, setWhen] = useState(localDate().replace('T', ' '))
+  const [frequency, repeat] = useState<Frequency>('ONCE')
   const [token, setToken] = useState<string>()
   const [wallet, show] = useState<Wallet>()
   const [index, select] = useState(0)
@@ -150,9 +188,15 @@ export default function App() {
   const other = destinations.find((d) => d.account.id === targetId) ?? destinations[0]
   const fx = (page === 'OWN' || page === 'EXCHANGE') && other && other.account.currency !== currency
   const bank = client(base, token)
+  const rate = pending?.order.expectedRate ?? (wallet ? activeRate(wallet.cashback, purchase) : 1)
+  const quote = wallet ? previewPoints(amount, currency, wallet.rates, rate) : '0.00'
 
   function open(next?: Screen) {
     setPage(next)
+    choose('')
+    plan(false)
+    setWhen(localDate().replace('T', ' '))
+    repeat('ONCE')
     preset(undefined)
     name('')
     save(false)
@@ -193,6 +237,7 @@ export default function App() {
         show(undefined)
         open()
         await SecureStore.deleteItemAsync(key)
+        await security.configure()
       }
       warn(message(e))
     }
@@ -234,6 +279,7 @@ export default function App() {
   async function authenticate(mode: Mode) {
     const session = await client(base).session(mode, login, password)
     if (!session.token) throw new ApiError(500, 'missing_session')
+    if (token) await security.configure()
     await SecureStore.setItemAsync(key, session.token)
     if (token) await bank.logout().catch(() => {})
     hide(undefined)
@@ -255,13 +301,19 @@ export default function App() {
       open()
       setLogin('')
       await SecureStore.deleteItemAsync(key)
+      await security.configure()
     }
   }
   async function send(kind: Kind) {
     if (!account || !other) return
     if (!pending) {
       if (fx && wallet) estimate(amount, currency, other.account.currency, wallet.rates)
-      const order = prepare(fx ? 'EXCHANGE' : kind, account, other, amount, username, saving)
+      const order = prepare(fx ? 'EXCHANGE' : kind, account, other, amount, username, saving || planMode)
+      if (kind === 'PURCHASE') {
+        order.category = purchase || undefined
+        order.expectedRate = rate
+      }
+      if (planMode) scheduledDate(when)
       if (saving) {
         if (!templateName.trim()) throw new ApiError(400, 'invalid_request')
         templateId.current ||= template?.id ?? randomUUID()
@@ -276,12 +328,30 @@ export default function App() {
       })
       return
     }
-    await bank.transfer(pending.order, pending.id)
+    if (planMode) {
+      await bank.schedule(pending.order, scheduledDate(when), frequency, pending.id)
+      Alert.alert('Перевод запланирован', when)
+    } else {
+      const result = await bank.transfer(pending.order, pending.id).catch(async (e) => {
+        if (e instanceof ApiError && e.code === 'cashback_changed') {
+          confirm(undefined)
+          await refresh()
+        }
+        throw e
+      })
+      Alert.alert(
+        'Готово',
+        titles[pending.order.kind] +
+          ' · ' +
+          money(pending.order.amount, false, currency) +
+          (result.cashback != null ? '\nНачислено ' + points(result.cashback) : ''),
+        [
+          { text: 'Готово' },
+          { text: 'Чек PDF', onPress: () => exportPDF(base, token!, account.account.id, result.id) },
+        ],
+      )
+    }
     open()
-    Alert.alert(
-      'Готово',
-      titles[pending.order.kind] + ' · ' + money(pending.order.amount, false, currency),
-    )
     await refresh()
   }
   const alert = error ? (
@@ -331,6 +401,38 @@ export default function App() {
         </>
       )
     if (!account || !other || !wallet) return null
+    if (screen === 'security') return <LockSettings done={() => open()} />
+    if (screen === 'qr')
+      return (
+        <QR
+          username={wallet.customer.username}
+          login={() => open('login')}
+          pay={(code) => {
+            if (currency !== 'RUB') select(0)
+            open('USER')
+            setUsername(code.username)
+            setAmount(code.amount ?? '')
+          }}
+        />
+      )
+    if (screen === 'schedules')
+      return (
+        <Calendar
+          wallet={wallet}
+          hidden={hidden}
+          cancel={(id) =>
+            perform(async () => {
+              await bank.cancelSchedule(id)
+              await refresh()
+            })
+          }
+          create={() => {
+            if (currency !== 'RUB') select(0)
+            open('OWN')
+            plan(true)
+          }}
+        />
+      )
     if (screen === 'analytics') return <Analytics current={account} hidden={hidden} />
     if (screen === 'templates' || screen === 'preferences' || screen === 'inbox')
       return (
@@ -373,6 +475,8 @@ export default function App() {
           {!wallet.customer.username && (
             <Button main label="Войти или зарегистрироваться" onPress={() => open('login')} />
           )}
+          <Button label={light ? 'Тёмная тема' : 'Светлая тема'} onPress={toggle} />
+          <Button label="PIN и биометрия" onPress={() => open('security')} />
           <Button label="Настройки профиля" onPress={() => open('preferences')} />
           <Button disabled={busy} label="Выйти" onPress={() => perform(logout)} />
         </>
@@ -418,12 +522,18 @@ export default function App() {
         : screen === 'USER'
           ? '@' + username
           : screen === 'PURCHASE'
-            ? 'Демо-магазин'
+            ? (wallet.cashback.offers.find((o) => o.id === purchase)?.merchant ?? 'Демо-магазин')
             : account.account.name
     return (
       <>
         <Text style={s.title}>
-          {saving ? (template ? 'Изменить шаблон' : 'Новый шаблон') : titles[fx ? 'EXCHANGE' : screen]}
+          {planMode
+            ? 'Запланировать перевод'
+            : saving
+              ? template
+                ? 'Изменить шаблон'
+                : 'Новый шаблон'
+              : titles[fx ? 'EXCHANGE' : screen]}
         </Text>
         {saving ? (
           <>
@@ -459,21 +569,42 @@ export default function App() {
             {!pending && (screen === 'OWN' || screen === 'EXCHANGE') && (
               <>
                 <Text style={s.bold}>Счёт зачисления</Text>
-                {destinations.map((d) => (
-                  <Pressable
-                    accessibilityRole="button"
-                    key={d.account.id}
-                    style={[s.button, d === other && s.primary]}
-                    onPress={() => {
-                      setTarget(d.account.id)
-                      warn('')
-                    }}
-                  >
-                    <Text style={s.bold}>
-                      {d.account.name} · {d.account.currency} {d === other ? '✓' : ''}
-                    </Text>
-                  </Pressable>
-                ))}
+                {destinations
+                  .filter((d) => !planMode || d.account.currency === currency)
+                  .map((d) => (
+                    <Pressable
+                      accessibilityRole="button"
+                      key={d.account.id}
+                      style={[s.button, d === other && s.primary]}
+                      onPress={() => {
+                        setTarget(d.account.id)
+                        warn('')
+                      }}
+                    >
+                      <Text style={s.bold}>
+                        {d.account.name} · {d.account.currency} {d === other ? '✓' : ''}
+                      </Text>
+                    </Pressable>
+                  ))}
+              </>
+            )}
+            {!pending && screen === 'PURCHASE' && (
+              <>
+                <Text style={s.bold}>Место покупки</Text>
+                <View style={[s.row, { flexWrap: 'wrap', justifyContent: 'flex-start' }]}>
+                  {[{ id: '', merchant: 'Демо-магазин' }, ...wallet.cashback.offers].map((o) => (
+                    <Pressable
+                      accessibilityRole="button"
+                      key={o.id}
+                      style={[s.button, purchase === o.id && s.primary]}
+                      onPress={() => choose(o.id)}
+                    >
+                      <Text style={[s.bold, purchase === o.id && { color: 'white' }]}>
+                        {o.merchant} · {activeRate(wallet.cashback, o.id)}%
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
               </>
             )}
             {pending ? (
@@ -510,22 +641,49 @@ export default function App() {
                 {preview !== '' && <Text style={s.bold}>Зачисление · {preview}</Text>}
               </>
             )}
+            {screen === 'PURCHASE' && (
+              <Text accessibilityLiveRegion="polite" style={[s.bold, s.positive]}>
+                Кешбэк · {rate}% {points(quote)}
+              </Text>
+            )}
+            {planMode &&
+              (pending ? (
+                <Text style={s.bold}>
+                  {when} · {frequencies[frequency]}
+                </Text>
+              ) : (
+                <>
+                  <Text style={s.secondary}>Местное время · ГГГГ-ММ-ДД ЧЧ:ММ. Повторы по UTC.</Text>
+                  <TextInput value={when} onChangeText={setWhen} style={s.input} maxLength={16} />
+                  {(Object.keys(frequencies) as Frequency[]).map((f) => (
+                    <Button
+                      key={f}
+                      label={frequencies[f]}
+                      main={frequency === f}
+                      onPress={() => repeat(f)}
+                    />
+                  ))}
+                </>
+              ))}
             <Button
               main
               disabled={busy}
               label={saving ? 'Сохранить шаблон' : pending ? 'Подтвердить' : 'Продолжить'}
               onPress={() => perform(() => send(screen))}
             />
-            {!pending && !saving && (screen === 'OWN' || screen === 'USER' || screen === 'EXCHANGE') && (
-              <Button
-                label={template ? 'Изменить шаблон' : 'Сохранить как шаблон'}
-                disabled={busy}
-                onPress={() => {
-                  save(true)
-                  warn('')
-                }}
-              />
-            )}
+            {!planMode &&
+              !pending &&
+              !saving &&
+              (screen === 'OWN' || screen === 'USER' || screen === 'EXCHANGE') && (
+                <Button
+                  label={template ? 'Изменить шаблон' : 'Сохранить как шаблон'}
+                  disabled={busy}
+                  onPress={() => {
+                    save(true)
+                    warn('')
+                  }}
+                />
+              )}
             {pending && (
               <Button
                 disabled={busy}
@@ -545,7 +703,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <SafeAreaView style={s.root}>
-        <StatusBar barStyle="light-content" />
+        <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
         <ScrollView
           contentContainerStyle={s.container}
           refreshControl={
@@ -638,18 +796,22 @@ export default function App() {
                   style={s.card}
                 >
                   <View style={s.row}>
-                    <Text style={s.bold}>Veyra · {currency}</Text>
+                    <Text style={[s.bold, { color: 'white' }]}>Veyra · {currency}</Text>
                     <Pressable onPress={() => hide(!hidden)}>
-                      <Text style={s.bold}>{hidden ? 'Показать' : 'Скрыть'}</Text>
+                      <Text style={[s.bold, { color: 'white' }]}>{hidden ? 'Показать' : 'Скрыть'}</Text>
                     </Pressable>
                   </View>
                   <Text style={s.amount} adjustsFontSizeToFit numberOfLines={1}>
                     {hidden ? '•••• ' + symbols[currency] : money(account.balance, false, currency)}
                   </Text>
                   <View style={s.row}>
-                    <Text style={s.bold}>•••• {hidden ? '••••' : account.card.lastFour}</Text>
+                    <Text style={[s.bold, { color: 'white' }]}>
+                      •••• {hidden ? '••••' : account.card.lastFour}
+                    </Text>
                     <Pressable accessibilityRole="button" onPress={() => open('cards')}>
-                      <Text style={s.bold}>{account.card.frozen ? 'Заморожена' : 'Управление'} ›</Text>
+                      <Text style={[s.bold, { color: 'white' }]}>
+                        {account.card.frozen ? 'Заморожена' : 'Управление'} ›
+                      </Text>
                     </Pressable>
                   </View>
                 </LinearGradient>
@@ -696,7 +858,21 @@ export default function App() {
                   <Button label="Аналитика" onPress={() => open('analytics')} />
                 </View>
               </View>
+              <View style={s.row}>
+                <View style={s.fill}>
+                  <Button label="Оплата по QR" onPress={() => open('qr')} />
+                </View>
+                <View style={s.fill}>
+                  <Button label="По расписанию" onPress={() => open('schedules')} />
+                </View>
+              </View>
               <Text style={s.heading}>Последние операции</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => exportPDF(base, token!, account.account.id)}
+              >
+                <Text style={s.link}>Скачать выписку PDF</Text>
+              </Pressable>
               {!account.operations.length && (
                 <Text style={s.secondary}>По этому счёту пока нет операций</Text>
               )}
@@ -711,12 +887,27 @@ export default function App() {
                         ' · ' +
                         new Date(op.bookedAt).toLocaleString('ru-RU') +
                         '\nДемо · ' +
-                        op.id,
+                        op.id +
+                        (op.cashback != null && !hidden
+                          ? '\nКешбэк · ' + op.rate + '%  ' + points(op.cashback)
+                          : ''),
+                      [
+                        { text: 'Закрыть' },
+                        {
+                          text: 'Чек PDF',
+                          onPress: () => exportPDF(base, token!, account.account.id, op.id),
+                        },
+                      ],
                     )
                   }
                 >
                   <View style={s.fill}>
                     <Text style={s.bold}>{op.description}</Text>
+                    {op.cashback != null && (
+                      <Text style={[s.secondary, s.positive]}>
+                        {hidden ? '••••' : points(op.cashback)} · {op.rate}%
+                      </Text>
+                    )}
                     <Text style={s.secondary}>{new Date(op.bookedAt).toLocaleDateString('ru-RU')}</Text>
                   </View>
                   <Text style={[s.bold, !op.amount.startsWith('-') && s.positive]}>
@@ -751,51 +942,69 @@ export default function App() {
   )
 }
 
-const s = StyleSheet.create({
-  notification: { paddingVertical: 10 },
-  avatar: { height: 38, width: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
-  initial: { fontSize: 18, color: '#211638', fontWeight: '700' },
-  root: { flex: 1, backgroundColor: '#101015' },
-  fill: { flex: 1 },
-  container: { padding: 22, gap: 14, paddingBottom: 44 },
-  landing: { gap: 18, marginTop: 80 },
-  brand: { fontSize: 30, fontWeight: '900', letterSpacing: -1.6, color: '#ad92ff' },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
-  title: { fontSize: 25, fontWeight: '700', color: 'white', letterSpacing: -0.8 },
-  heading: { fontSize: 20, fontWeight: '700', color: 'white', marginTop: 14 },
-  bold: { fontSize: 15, fontWeight: '600', color: 'white' },
-  link: { fontSize: 15, color: '#b89eff', fontWeight: '700' },
-  secondary: { fontSize: 14, color: '#adaaBF', lineHeight: 21 },
-  dot: { width: 8, height: 8, backgroundColor: '#525262', borderRadius: 4 },
-  tab: { fontSize: 14, fontWeight: '600', paddingVertical: 12, color: '#b89eff' },
-  amount: { fontSize: 37, color: 'white', fontWeight: '700', letterSpacing: -1.5 },
-  card: { padding: 22, height: 194, borderRadius: 22, justifyContent: 'space-between', marginBottom: 0 },
-  operation: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingBottom: 15,
-    gap: 10,
-    borderBottomWidth: 1,
-    borderColor: '#272730',
-  },
-  positive: { color: '#65dca9' },
-  button: {
-    paddingVertical: 15,
-    paddingHorizontal: 12,
-    borderRadius: 15,
-    backgroundColor: '#292934',
-    alignItems: 'center',
-  },
-  buttonText: { fontSize: 16, color: 'white', fontWeight: '600' },
-  primary: { backgroundColor: '#8355f8' },
-  dim: { opacity: 0.55 },
-  error: { fontSize: 15, color: '#ffb2b9' },
-  cover: { flex: 1, backgroundColor: '#080811bc', justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: '#1a1a22',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    maxHeight: '92%',
-  },
-  input: { padding: 16, fontSize: 17, color: 'white', backgroundColor: '#101015', borderRadius: 14 },
-})
+const appStyles = (light: boolean) =>
+  StyleSheet.create({
+    notification: { paddingVertical: 10 },
+    avatar: { height: 38, width: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+    initial: { fontSize: 18, color: '#211638', fontWeight: '700' },
+    root: { flex: 1, backgroundColor: light ? '#f5f4fb' : '#101015' },
+    fill: { flex: 1 },
+    container: { padding: 22, gap: 14, paddingBottom: 44 },
+    landing: { gap: 18, marginTop: 80 },
+    brand: {
+      fontSize: 30,
+      fontWeight: '900',
+      letterSpacing: -1.6,
+      color: light ? '#6b40cd' : '#ad92ff',
+    },
+    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+    title: { fontSize: 25, fontWeight: '700', color: light ? '#211e35' : 'white', letterSpacing: -0.8 },
+    heading: { fontSize: 20, fontWeight: '700', color: light ? '#211e35' : 'white', marginTop: 14 },
+    bold: { fontSize: 15, fontWeight: '600', color: light ? '#211e35' : 'white' },
+    link: { fontSize: 15, color: light ? '#6b40cd' : '#b89eff', fontWeight: '700' },
+    secondary: { fontSize: 14, color: light ? '#68627e' : '#adaaBF', lineHeight: 21 },
+    dot: { width: 8, height: 8, backgroundColor: light ? '#d4cfe4' : '#525262', borderRadius: 4 },
+    tab: { fontSize: 14, fontWeight: '600', paddingVertical: 12, color: light ? '#6b40cd' : '#b89eff' },
+    amount: { fontSize: 37, color: 'white', fontWeight: '700', letterSpacing: -1.5 },
+    card: {
+      padding: 22,
+      height: 194,
+      borderRadius: 22,
+      justifyContent: 'space-between',
+      marginBottom: 0,
+    },
+    operation: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingBottom: 15,
+      gap: 10,
+      borderBottomWidth: 1,
+      borderColor: light ? '#e0daec' : '#272730',
+    },
+    positive: { color: light ? '#067652' : '#65dca9' },
+    button: {
+      paddingVertical: 15,
+      paddingHorizontal: 12,
+      borderRadius: 15,
+      backgroundColor: light ? '#e9e7f6' : '#292934',
+      alignItems: 'center',
+    },
+    buttonText: { fontSize: 16, color: light ? '#211e35' : 'white', fontWeight: '600' },
+    primary: { backgroundColor: '#8355f8' },
+    dim: { opacity: 0.55 },
+    error: { fontSize: 15, color: light ? '#af264e' : '#ffb2b9' },
+    cover: { flex: 1, backgroundColor: '#080811bc', justifyContent: 'flex-end' },
+    sheet: {
+      backgroundColor: light ? '#fff' : '#1a1a22',
+      borderTopLeftRadius: 26,
+      borderTopRightRadius: 26,
+      maxHeight: '92%',
+    },
+    input: {
+      padding: 16,
+      fontSize: 17,
+      color: light ? '#211e35' : 'white',
+      backgroundColor: light ? '#f5f4fb' : '#101015',
+      borderRadius: 14,
+    },
+  })

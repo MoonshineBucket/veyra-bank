@@ -1,4 +1,18 @@
 import { useState } from 'react'
+import { PdfButton } from './pdf'
+import {
+  activeRate,
+  points,
+  previewPoints,
+  type Program,
+  type Receipt,
+  type PayCode,
+  ApiError,
+  scheduledDate,
+  localDate,
+  frequencies,
+  type Frequency,
+} from '@veyra/api-client'
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -34,6 +48,9 @@ const icons = {
 }
 
 export function ActionForm({
+  program,
+  payCode,
+  planMode,
   template,
   creating,
   templates,
@@ -47,6 +64,9 @@ export function ActionForm({
   close,
   login,
 }: {
+  program: Program
+  payCode?: PayCode
+  planMode: boolean
   template?: Template
   creating: boolean
   templates: () => void
@@ -67,7 +87,7 @@ export function ActionForm({
   const destinations = destinationsFor(accounts, current, initial === 'EXCHANGE')
   const other = destinations.find((d) => d.account.id === destinationId) ?? destinations[0]
   const fx = (kind === 'OWN' || kind === 'EXCHANGE') && other.account.currency !== currency
-  const [value, setValue] = useState(template?.amount.replace('.', ',') ?? '')
+  const [value, setValue] = useState(payCode?.amount ?? template?.amount.replace('.', ',') ?? '')
   let preview = ''
   if (fx && value) {
     try {
@@ -78,7 +98,7 @@ export function ActionForm({
       )
     } catch {}
   }
-  const [payee, setPayee] = useState(template?.username ?? '')
+  const [payee, setPayee] = useState(payCode?.username ?? template?.username ?? '')
   const [saving, save] = useState(creating)
   const [title, name] = useState(template?.title ?? '')
   const [id] = useState(() => template?.id ?? crypto.randomUUID())
@@ -86,13 +106,20 @@ export function ActionForm({
   const [order, setOrder] = useState<{ data: Order; key: string }>()
   const [busy, setBusy] = useState(false)
   const [complete, finish] = useState(false)
+  const [purchase, choose] = useState('')
+  const [result, receipt] = useState<Receipt>()
+  const [when, setWhen] = useState(localDate())
+  const [frequency, repeat] = useState<Frequency>('ONCE')
+  const merchant = program.offers.find((o) => o.id === purchase)
+  const rate = order?.data.expectedRate ?? activeRate(program, purchase)
+  const earned = previewPoints(value, currency, rates, rate)
   const Icon = icons[kind]
   const payment = kind === 'PURCHASE'
   const topup = kind === 'TOP_UP'
   const destination = topup
     ? current.account.name
     : payment
-      ? 'Демо-магазин'
+      ? (merchant?.merchant ?? 'Демо-магазин')
       : kind === 'USER'
         ? '@' + payee.trim()
         : other.account.name
@@ -104,7 +131,12 @@ export function ActionForm({
       if (!order) {
         if (fx) estimate(value, currency, other.account.currency, rates)
         const requested = kind === 'OWN' || kind === 'EXCHANGE' ? (fx ? 'EXCHANGE' : 'OWN') : kind
-        const data = prepare(requested, current, other, value, payee, saving)
+        const data = prepare(requested, current, other, value, payee, saving || planMode)
+        if (payment) {
+          data.category = purchase || undefined
+          data.expectedRate = rate
+        }
+        if (planMode) scheduledDate(when)
         if (saving) {
           setBusy(true)
           await api.saveTemplate(id, title, data)
@@ -116,10 +148,15 @@ export function ActionForm({
         return
       }
       setBusy(true)
-      await api.transfer(order.data, order.key)
+      if (planMode) await api.schedule(order.data, scheduledDate(when), frequency, order.key)
+      else receipt(await api.transfer(order.data, order.key))
       finish(true)
       onDone()
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'cashback_changed') {
+        setOrder(undefined)
+        onDone()
+      }
       setError(message(e))
     } finally {
       setBusy(false)
@@ -132,17 +169,25 @@ export function ActionForm({
           <Check size={35} />
         </i>
         <h2>
-          {topup
-            ? 'Счёт пополнен'
-            : payment
-              ? 'Покупка оплачена'
-              : fx
-                ? 'Валюта обменена'
-                : 'Перевод выполнен'}
+          {planMode
+            ? 'Перевод запланирован'
+            : topup
+              ? 'Счёт пополнен'
+              : payment
+                ? 'Покупка оплачена'
+                : fx
+                  ? 'Валюта обменена'
+                  : 'Перевод выполнен'}
         </h2>
         <p>
           {money(order.data.amount, false, currency)} · {destination}
         </p>
+        {result?.cashback != null && (
+          <div className="reward-line">
+            Начислено <b>{points(result.cashback)}</b>
+          </div>
+        )}
+        {result && <PdfButton accountId={current.account.id} id={result.id} />}
         <button className="primary full" onClick={close}>
           Готово
         </button>
@@ -153,19 +198,23 @@ export function ActionForm({
     <form onSubmit={submit}>
       <Icon className="title-icon" />
       <h2>
-        {saving
-          ? template
-            ? 'Изменить шаблон'
-            : 'Новый шаблон'
-          : order
+        {planMode
+          ? order
             ? 'Подтверждение'
-            : payment
-              ? 'Оплатить покупку'
-              : topup
-                ? 'Пополнить счёт'
-                : fx
-                  ? 'Обмен валют'
-                  : 'Перевести'}
+            : 'Запланировать перевод'
+          : saving
+            ? template
+              ? 'Изменить шаблон'
+              : 'Новый шаблон'
+            : order
+              ? 'Подтверждение'
+              : payment
+                ? 'Оплатить покупку'
+                : topup
+                  ? 'Пополнить счёт'
+                  : fx
+                    ? 'Обмен валют'
+                    : 'Перевести'}
       </h2>
       {saving && (
         <>
@@ -199,6 +248,17 @@ export function ActionForm({
           {fx && (
             <div className="field">
               Зачисление<b>{preview}</b>
+            </div>
+          )}
+          {payment && (
+            <div className="reward-line">
+              Кешбэк · {rate}%<b>{points(earned)}</b>
+            </div>
+          )}
+          {planMode && (
+            <div className="field">
+              {frequencies[frequency]}
+              <b>{new Date(when).toLocaleString('ru-RU')}</b>
             </div>
           )}
           <p className="muted">Операция с виртуальными средствами</p>
@@ -255,9 +315,17 @@ export function ActionForm({
               ) : (
                 !topup &&
                 (payment ? (
-                  <div className="field">
-                    Куда<b>{destination}</b>
-                  </div>
+                  <label>
+                    Место покупки
+                    <select value={purchase} onChange={(e) => choose(e.target.value)}>
+                      <option value="">Демо-магазин · {program.base}%</option>
+                      {program.offers.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.merchant} · {activeRate(program, o.id)}%
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 ) : (
                   <label>
                     Счёт зачисления
@@ -268,11 +336,13 @@ export function ActionForm({
                         setError('')
                       }}
                     >
-                      {destinations.map((a) => (
-                        <option key={a.account.id} value={a.account.id}>
-                          {a.account.name} · {a.account.currency}
-                        </option>
-                      ))}
+                      {destinations
+                        .filter((a) => !planMode || a.account.currency === currency)
+                        .map((a) => (
+                          <option key={a.account.id} value={a.account.id}>
+                            {a.account.name} · {a.account.currency}
+                          </option>
+                        ))}
                     </select>
                   </label>
                 ))
@@ -311,7 +381,38 @@ export function ActionForm({
                   )}
                 </>
               )}
-              {payment && <p className="muted">Кешбэк 1% в бонусных рублях</p>}
+              {payment && (
+                <div className="reward-line" aria-live="polite">
+                  <span>
+                    Кешбэк · {rate}%<small>{merchant?.title ?? 'Другие покупки'}</small>
+                  </span>
+                  <b>{points(earned)}</b>
+                </div>
+              )}
+              {planMode && (
+                <>
+                  <label>
+                    Дата и время на устройстве
+                    <input
+                      required
+                      type="datetime-local"
+                      value={when}
+                      onChange={(e) => setWhen(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Повтор
+                    <select value={frequency} onChange={(e) => repeat(e.target.value as Frequency)}>
+                      {Object.entries(frequencies).map(([v, label]) => (
+                        <option key={v} value={v}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <small>Деньги спишутся при выполнении. Повторы идут по UTC.</small>
+                </>
+              )}
               {topup && <p className="muted">Тестовое пополнение без списания реальных денег.</p>}
             </>
           )}
@@ -328,7 +429,7 @@ export function ActionForm({
           <ArrowUpRight size={19} />
         </button>
       )}
-      {!order && !saving && !payment && !topup && (
+      {!planMode && !order && !saving && !payment && !topup && (
         <>
           {!needsLogin && (
             <button

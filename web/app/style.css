@@ -1463,3 +1463,276 @@ progress {
     display: none;
   }
 }
+
+.utilities,
+.qr-actions,
+.reward-line,
+.reward-total,
+.offers button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.utilities {
+  margin-top: 19px;
+  gap: 26px;
+}
+.utilities button,
+.earned {
+  color: var(--purple);
+  font-size: 14px;
+}
+.earned {
+  display: block;
+  color: #62dfb6;
+  font-size: 12px;
+  font-weight: 650;
+  margin-top: 3px;
+}
+.reward-line {
+  border-radius: 14px;
+  background: #48e9b010;
+  color: #65ddb8;
+  padding: 15px;
+  margin-top: 16px;
+  justify-content: space-between;
+  font-size: 14px;
+}
+.reward-line small {
+  margin-top: 4px;
+}
+.reward-line b {
+  font-size: 16px;
+  text-align: right;
+}
+.reward-total {
+  border: 1px solid #aa7fff50;
+  border-radius: 20px;
+  padding: 20px;
+  background: linear-gradient(115deg, #7453ff26, #7746cf09);
+  justify-content: space-between;
+}
+.reward-total strong {
+  display: block;
+  font-size: 26px;
+  margin-block: 3px;
+  letter-spacing: -0.7px;
+}
+.reward-total button {
+  max-width: 235px;
+  font-size: 14px;
+}
+.reward-total + .panel-head span {
+  font-weight: 750;
+  color: var(--purple);
+}
+.offers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.offers button {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  justify-content: start;
+  padding: 16px 12px;
+  text-align: left;
+  font-size: 14px;
+}
+.offers button span {
+  flex: 1;
+}
+.offers button b {
+  font-size: 18px;
+  color: var(--purple);
+}
+.offers button[aria-pressed='true'] {
+  background: #906aff19;
+  border-color: #a47eff;
+}
+.offers button:disabled,
+.reward-total button:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+.offers ~ .primary + small {
+  margin-top: 12px;
+}
+.pdf {
+  display: flex;
+  margin: 14px auto;
+  gap: 8px;
+}
+.qr {
+  display: block;
+  width: 208px;
+  max-width: 100%;
+  margin: 16px auto;
+  padding: 24px;
+  background: white;
+  border-radius: 14px;
+}
+.scanner {
+  width: 100%;
+  max-height: 250px;
+  object-fit: cover;
+  border-radius: 14px;
+  margin-bottom: 12px;
+}
+.qr-actions > * {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 0 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.qr-actions label {
+  position: relative;
+  overflow: hidden;
+}
+.qr-actions input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+summary {
+  cursor: pointer;
+  color: var(--purple);
+  margin: 14px 0;
+  font-size: 14px;
+}
+details button {
+  margin-top: 10px;
+}
+.code {
+  word-break: break-all;
+  user-select: all;
+}
+.plan-info {
+  padding: 18px 0 0;
+}
+.plan-info small {
+  margin-top: 6px;
+}
+@media (max-width: 740px) {
+  .utilities {
+    order: 4;
+    justify-content: center;
+    margin: 3px 0 17px;
+    gap: 20px;
+  }
+  .utilities button {
+    font-size: 13px;
+  }
+  .reward-total {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 15px;
+  }
+  .reward-total button {
+    max-width: none;
+    width: 100%;
+  }
+  .offers button {
+    flex-wrap: wrap;
+    font-size: 13px;
+    gap: 6px;
+    padding: 12px;
+  }
+  .offers button span {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .offers button b {
+    font-size: 16px;
+  }
+  .earned {
+    font-size: 11px;
+  }
+  .row:has(.earned) {
+    padding-block: 9px;
+  }
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f4f4fa;
+  --panel: #fff;
+  --line: #e4e3ef;
+  --soft: #656179;
+  --purple: #6646ca;
+  --primary: #7451d9;
+}
+[data-theme='light'] body {
+  background: radial-gradient(ellipse 500px 320px at 73% 185px, #d8cdfd88, transparent 95%), var(--bg);
+  color: #1d1930;
+}
+[data-theme='light'] header {
+  background: #ffffffec;
+  border-color: var(--line);
+}
+[data-theme='light']
+  :is(
+    .field b,
+    .legend b,
+    .account-name,
+    form label,
+    input,
+    select,
+    .op-label b,
+    nav button.selected,
+    dialog,
+    .account-option,
+    .period,
+    .plan-row,
+    .arrow,
+    .close
+  ) {
+  color: #252338;
+}
+[data-theme='light'] :is(h1 span, .legend, .eye, .icon-btn, .code) {
+  color: #635f78;
+}
+[data-theme='light'] :is(.badge, .icon-btn:hover, .unread:hover) {
+  color: #6443b9;
+  background: #f0eafe;
+}
+[data-theme='light'] :is(.secondary, .arrow, .close, .tabs, .chips button, .period, .stats div) {
+  background: #eae8f5;
+  color: #38334f;
+  border-color: #dfdaee;
+}
+[data-theme='light'] :is(.shortcuts button, .plan-row, dialog, .panel, input, select, .search, .pick) {
+  background: white;
+  border-color: var(--line);
+}
+[data-theme='light']
+  :is(.shortcuts button:hover, .plan-row:hover, .row:hover, .account-option:hover, .secondary:hover) {
+  background: #eeeafb;
+}
+[data-theme='light'] .tabs button.active {
+  background: #7148ed;
+  color: white;
+}
+[data-theme='light'] .bankcard,
+[data-theme='light'] .design {
+  color: white;
+}
+[data-theme='light'] :is(.positive, .earned, .reward-line, .field .positive) {
+  color: #057454;
+}
+[data-theme='light'] .reward-line {
+  background: #ddf6ee;
+}
+[data-theme='light'] :is(.danger, [role='alert']) {
+  color: #b42246;
+}
+[data-theme='light'] .shortcuts svg:first-child {
+  filter: brightness(0.7);
+}
+[data-theme='light'] .bars button i {
+  filter: brightness(0.87);
+}

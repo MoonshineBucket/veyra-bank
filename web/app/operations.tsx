@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  HeartPulse,
   PiggyBank,
   Landmark,
   ArrowDownLeft,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import {
   money,
+  points,
   dayLabel,
   minorMoney,
   periods,
@@ -30,6 +32,9 @@ import {
 } from '@veyra/api-client'
 
 const entries = {
+  Кинотеатр: [TvMinimalPlay, 'Развлечения', '#679bff'],
+  Аптека: [HeartPulse, 'Здоровье', '#71dac5'],
+  'Магазин одежды': [ShoppingBag, 'Покупки', '#f9878c'],
   'Пополнение цели': [PiggyBank, 'Сбережения', '#54d7bb'],
   'Закрытие цели': [PiggyBank, 'Сбережения', '#54d7bb'],
   'Открытие вклада': [Landmark, 'Вклады', '#a88afa'],
@@ -115,6 +120,11 @@ export function List({
             <span className="op-label">
               <b>{item.description}</b>
               <small>{label}</small>
+              {item.cashback != null && (
+                <span className="earned">
+                  {hidden ? '••••' : points(item.cashback)} · {item.rate}%
+                </span>
+              )}
             </span>
             <span className="op-date">{date(item.bookedAt)}</span>
             <span className={'op-sum ' + (!item.amount.startsWith('-') ? 'positive' : '')}>

@@ -1,4 +1,30 @@
-export type Operation = { id: string; bookedAt: string; amount: string; description: string }
+import qrcode from 'qrcode-generator'
+export type Offer = { id: string; title: string; merchant: string; rate: number; selected: boolean }
+export type Program = { month: string; base: number; maximum: number; offers: Offer[] }
+export type Receipt = { id: string; cashback: string | null; rate: number | null }
+export const frequencies = { ONCE: 'Один раз', WEEKLY: 'Еженедельно', MONTHLY: 'Ежемесячно' } as const
+export type Frequency = keyof typeof frequencies
+export type Schedule = {
+  id: string
+  accountId: string
+  destinationId?: string
+  username?: string
+  amount: string
+  frequency: Frequency
+  firstDue: string
+  nextDue: string
+  status: 'ACTIVE' | 'FAILED' | 'DONE'
+  failure?: string
+}
+export type PayCode = { username: string; amount?: string }
+export type Operation = {
+  cashback: string | null
+  rate: number | null
+  id: string
+  bookedAt: string
+  amount: string
+  description: string
+}
 export const symbols = { RUB: '₽', USD: '$', EUR: '€' } as const
 export type Currency = keyof typeof symbols
 export const currencies = Object.keys(symbols) as Currency[]
@@ -52,6 +78,8 @@ export type Template = Omit<Order, 'kind'> & {
   title: string
 }
 export type Wallet = {
+  cashback: Program
+  schedules: Schedule[]
   templates: Template[]
   notices: Notice[]
   push: { enabled: boolean; publicKey: string }
@@ -65,6 +93,8 @@ export type Wallet = {
 export type Mode = 'demo' | 'register' | 'login'
 export type Kind = 'EXCHANGE' | 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
 export type Order = {
+  category?: string
+  expectedRate?: number
   kind: Kind
   accountId: string
   amount: string
@@ -80,6 +110,11 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  cashback_changed: 'Ставка изменилась. Проверьте кешбэк и подтвердите заново.',
+  invalid_date: 'Выберите будущее время в пределах двух лет',
+  schedule_limit: 'Можно запланировать до 20 переводов',
+  schedule_closed: 'Этот перевод уже завершён или отменён',
+  invalid_qr: 'Нужен QR-код клиента Veyra',
   duplicate_template: 'Шаблон с таким названием уже есть',
   template_not_found: 'Шаблон больше недоступен',
   too_many_templates: 'Можно сохранить до 20 шаблонов',
@@ -110,7 +145,7 @@ const errors: Record<string, string> = {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    code: string,
+    public code: string,
   ) {
     super(
       errors[code] ??
@@ -149,6 +184,11 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    cashback: (month: string, categories: string[]) =>
+      send<void>('/cashback', 'PUT', { month, categories }),
+    schedule: (order: Order, firstDue: string, frequency: Frequency, key: string) =>
+      send<void>('/schedules', 'POST', { order, firstDue, frequency }, key),
+    cancelSchedule: (id: string) => send<void>('/schedules/' + id, 'DELETE'),
     profile: (profile: Personal) => send<void>('/profile', 'PUT', profile),
     saveTemplate: (id: string, title: string, order: Order) =>
       send<void>('/templates/' + id, 'PUT', { title: title.trim(), order }),
@@ -167,7 +207,7 @@ export function client(base: string, token?: string) {
     wallet: () => send<Wallet>('/wallet'),
     freeze: (accountId: string, frozen: boolean) =>
       send<void>('/accounts/' + accountId + '/card', 'PUT', { frozen }),
-    transfer: (order: Order, key: string) => send<{ id: string }>('/transfers', 'POST', order, key),
+    transfer: (order: Order, key: string) => send<Receipt>('/transfers', 'POST', order, key),
   }
 }
 
@@ -301,11 +341,12 @@ export const avatarColors: Record<Design, string> = {
 export function initial(name: string) {
   return Array.from(name.trim())[0]?.toUpperCase() || 'V'
 }
-export function templateRoute(t: Template, accounts: Details[]) {
+export function templateRoute(t: Template | Schedule, accounts: Details[]) {
   const name = (id?: string) => accounts.find((d) => d.account.id === id)?.account.name ?? 'Счёт'
   return name(t.accountId) + ' → ' + (t.username ? '@' + t.username : name(t.destinationId))
 }
 export const expenseColors: Record<string, string> = {
+  Здоровье: '#71dac5',
   Продукты: '#a88afa',
   'Кафе и рестораны': '#f7ad65',
   Транспорт: '#54d7bb',
@@ -353,4 +394,64 @@ export function dayLabel(age: number) {
     month: 'short',
     timeZone: 'UTC',
   })
+}
+
+const plural = new Intl.PluralRules('ru')
+export function points(value: string, signed = true) {
+  const form = plural.select(Number(value))
+  const suffix = form === 'one' ? 'балл' : form === 'many' ? 'баллов' : 'балла'
+  return (signed ? '+' : '') + money(value).slice(0, -2) + ' ' + suffix
+}
+export function monthName(program: Program) {
+  return new Date(program.month + '-01T00:00:00Z').toLocaleDateString('ru-RU', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+export function previewPoints(value: string, currency: Currency, rates: Wallet['rates'], rate: number) {
+  try {
+    const minor = Number(positive(value).replace('.', ''))
+    return (Math.floor((minor * rates[currency] * rate) / 100) / 100).toFixed(2)
+  } catch {
+    return '0.00'
+  }
+}
+export const activeRate = (program: Program, id: string) =>
+  program.offers.find((o) => o.id === id && o.selected)?.rate ?? program.base
+export function makeCode(username: string, value: string) {
+  const amount = value.trim() ? positive(value) : undefined
+  const data = 'veyra://pay/' + username + (amount ? '?amount=' + amount : '')
+  const qr = qrcode(0, 'M')
+  qr.addData(data)
+  qr.make()
+  const count = qr.getModuleCount()
+  const rows = Array.from({ length: count }, (_, r) =>
+    Array.from({ length: count }, (_, c) => qr.isDark(r, c)),
+  )
+  return { rows, data }
+}
+export function readCode(value: string): PayCode {
+  const match = /^veyra:\/\/pay\/([a-z][a-z0-9_]{2,23})(?:\?amount=(\d{1,7}\.\d{2}))?$/.exec(
+    value.trim(),
+  )
+  if (!match) throw new ApiError(400, 'invalid_qr')
+  return { username: match[1], amount: match[2] ? positive(match[2]) : undefined }
+}
+export function scheduledDate(input: string) {
+  const date = new Date(input.replace(' ', 'T'))
+  if (
+    !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/.test(input) ||
+    !Number.isFinite(date.getTime()) ||
+    date.getTime() <= Date.now() ||
+    localDate(date) !== input.replace(' ', 'T')
+  )
+    throw new ApiError(400, 'invalid_date')
+  return date.toISOString()
+}
+export function localDate(date = new Date(Date.now() + 86400000)) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+export function pdfPath(accountId: string, id?: string) {
+  return '/accounts/' + accountId + (id ? '/receipts/' + id : '/statement')
 }

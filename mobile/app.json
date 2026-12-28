@@ -3,12 +3,14 @@
     "name": "Veyra",
     "slug": "veyra-bank",
     "platforms": ["android", "ios"],
-    "version": "0.4.0",
-    "userInterfaceStyle": "dark",
+    "version": "0.5.0",
+    "userInterfaceStyle": "automatic",
     "orientation": "portrait",
     "plugins": [
       "expo-secure-store",
-      "expo-notifications"
+      "expo-notifications",
+      ["expo-local-authentication",{"faceIDPermission":"Разрешите Face ID для разблокировки Veyra."}],
+      ["expo-camera",{"cameraPermission":"Разрешите камеру для сканирования QR-кодов Veyra.","recordAudioAndroid":false,"microphonePermission":false}]
     ],
     "ios": {
       "bundleIdentifier": "com.veyra.bank.demo"

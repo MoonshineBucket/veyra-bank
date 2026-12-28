@@ -2,6 +2,9 @@ import { useState, useRef } from 'react'
 import { Check, Plus, Snowflake, ArrowLeft, Target, Landmark } from 'lucide-react'
 import {
   currencies,
+  ApiError,
+  points,
+  monthName,
   designs,
   palettes,
   symbols,
@@ -16,6 +19,7 @@ import {
   type Plan,
 } from '@veyra/api-client'
 import { api } from './actions'
+import { category } from './operations'
 
 type Base = { wallet: Wallet; hidden: boolean; done: (account?: string) => Promise<void> }
 
@@ -180,25 +184,86 @@ export function ManageCard({
   )
 }
 
-export function Rewards({ wallet, hidden, done }: Base) {
+export function Rewards({ wallet, hidden, done, refresh }: Base & { refresh: () => void }) {
   const { busy, submit, alert } = useOperation(done)
+  const program = wallet.cashback
+  const original = program.offers.filter((o) => o.selected).map((o) => o.id)
+  const [picked, pick] = useState(original)
+  const [saving, wait] = useState(false)
+  const [error, warn] = useState('')
+  const dirty = program.offers.some((o) => o.selected !== picked.includes(o.id))
+  async function save() {
+    wait(true)
+    try {
+      await api.cashback(program.month, picked)
+      await done()
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'cashback_changed') {
+        refresh()
+        return
+      }
+      warn(message(e))
+    } finally {
+      wait(false)
+    }
+  }
   return (
     <>
       <h2>Кешбэк</h2>
-      <p className="muted">Бонусный баланс</p>
-      <div className="confirm-sum">{hidden ? '••••' : money(wallet.rewards)}</div>
+      <div className="reward-total">
+        <div>
+          <small>Доступно</small>
+          <strong>{hidden ? '••••' : points(wallet.rewards, false)}</strong>
+          <small>{hidden ? '••••' : money(wallet.rewards)} · 1 балл = 1 ₽</small>
+        </div>
+        <button
+          disabled={busy || saving || dirty || Number(wallet.rewards) === 0}
+          className="secondary"
+          onClick={() => submit(() => ({ action: 'REDEEM' }))}
+        >
+          Зачислить на основной счёт
+        </button>
+      </div>
+      <div className="panel-head">
+        <h3>Категории · {monthName(program)}</h3>
+        <span>
+          {picked.length} / {program.maximum}
+        </span>
+      </div>
       <p className="muted">
-        За покупки по карте возвращается 1% в бонусных рублях. Валютные покупки пересчитываются по
-        учебному курсу. Один бонусный рубль равен одному деморублю.
+        Выберите до {program.maximum} категорий. По остальным покупкам вернём {program.base}%. Выбор
+        можно менять до конца месяца по UTC. Изменения действуют только на новые покупки.
       </p>
+      <div className="offers">
+        {program.offers.map((o) => {
+          const selected = picked.includes(o.id)
+          const [Icon, , color] = category(o.merchant)
+          return (
+            <button
+              key={o.id}
+              aria-pressed={selected}
+              disabled={saving || (!selected && picked.length >= program.maximum)}
+              onClick={() => pick(selected ? picked.filter((c) => c !== o.id) : [...picked, o.id])}
+            >
+              <Icon color={color} size={22} />
+              <span>
+                {o.title}
+                <small>{o.merchant}</small>
+              </span>
+              <b>{o.rate}%</b>
+              {selected && <Check size={16} />}
+            </button>
+          )
+        })}
+      </div>
       {alert}
-      <button
-        disabled={busy || Number(wallet.rewards) === 0}
-        className="primary full"
-        onClick={() => submit(() => ({ action: 'REDEEM' }))}
-      >
-        Зачислить на основной счёт
+      {error && <p role="alert">{error}</p>}
+      <button className="primary full" disabled={!dirty || busy || saving} onClick={save}>
+        Сохранить категории
       </button>
+      <small>
+        В следующем месяце категории нужно выбрать заново. Для валютных покупок используем учебный курс.
+      </small>
     </>
   )
 }

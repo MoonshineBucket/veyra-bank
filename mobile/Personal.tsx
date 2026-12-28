@@ -1,3 +1,4 @@
+import { useTheme } from './Appearance'
 import { useState } from 'react'
 import { Alert, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import {
@@ -42,6 +43,7 @@ export function Personal({
   apply: (template?: Template) => void
   saved: () => void
 }) {
+  const s = personalStyles(useTheme().light)
   const [name, edit] = useState(wallet.customer.displayName)
   const [avatar, pick] = useState(wallet.customer.avatar)
   const [privateMode, hide] = useState(wallet.customer.privateMode)
@@ -53,7 +55,7 @@ export function Personal({
         onPress={onPress}
         style={[s.button, main && s.main]}
       >
-        <Text style={s.bold}>{label}</Text>
+        <Text style={[s.bold, main && { color: 'white' }]}>{label}</Text>
       </Pressable>
     )
   }
@@ -220,6 +222,7 @@ export function Personal({
 }
 
 export function Analytics({ current, hidden }: { current: Details; hidden: boolean }) {
+  const s = personalStyles(useTheme().light)
   const [days, period] = useState<Period>(7)
   const [selected, select] = useState<number>()
   const { total, count, change, timeline, average, previous, lines } = expensesFor(
@@ -323,32 +326,39 @@ export function Analytics({ current, hidden }: { current: Details; hidden: boole
   )
 }
 
-const s = StyleSheet.create({
-  flex: { flex: 1 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  title: { fontSize: 23, color: 'white', fontWeight: '700' },
-  bold: { fontSize: 14, color: 'white', fontWeight: '600' },
-  muted: { fontSize: 14, lineHeight: 21, color: '#b7b5ca' },
-  link: { fontSize: 15, color: '#bb9eff', fontWeight: '700' },
-  button: {
-    borderRadius: 14,
-    backgroundColor: '#292934',
-    paddingVertical: 15,
-    paddingHorizontal: 5,
-    alignItems: 'center',
-  },
-  main: { backgroundColor: '#764ce8' },
-  danger: { color: '#ff9d9d', paddingVertical: 12 },
-  input: { backgroundColor: '#101015', borderRadius: 14, padding: 15, color: 'white', fontSize: 16 },
-  bars: { flexDirection: 'row', height: 104, gap: 3 },
-  bar: { flex: 1, justifyContent: 'flex-end' },
-  avatar: {
-    width: 50,
-    height: 50,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 25,
-    borderWidth: 3,
-  },
-  initial: { fontSize: 20, fontWeight: '700', color: '#211638' },
-})
+const personalStyles = (light: boolean) =>
+  StyleSheet.create({
+    flex: { flex: 1 },
+    row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    title: { fontSize: 23, color: light ? '#211e35' : 'white', fontWeight: '700' },
+    bold: { fontSize: 14, color: light ? '#211e35' : 'white', fontWeight: '600' },
+    muted: { fontSize: 14, lineHeight: 21, color: light ? '#68627e' : '#b7b5ca' },
+    link: { fontSize: 15, color: light ? '#6b40cd' : '#bb9eff', fontWeight: '700' },
+    button: {
+      borderRadius: 14,
+      backgroundColor: light ? '#e9e7f6' : '#292934',
+      paddingVertical: 15,
+      paddingHorizontal: 5,
+      alignItems: 'center',
+    },
+    main: { backgroundColor: '#764ce8' },
+    danger: { color: light ? '#af264e' : '#ff9d9d', paddingVertical: 12 },
+    input: {
+      backgroundColor: light ? '#f5f4fb' : '#101015',
+      borderRadius: 14,
+      padding: 15,
+      color: light ? '#211e35' : 'white',
+      fontSize: 16,
+    },
+    bars: { flexDirection: 'row', height: 104, gap: 3 },
+    bar: { flex: 1, justifyContent: 'flex-end' },
+    avatar: {
+      width: 50,
+      height: 50,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 25,
+      borderWidth: 3,
+    },
+    initial: { fontSize: 20, fontWeight: '700', color: '#211638' },
+  })

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const backend = process.env.VEYRA_API_URL || 'http://127.0.0.1:8090'
 const cookie = 'veyra-session'
 const paths =
-  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers|products|live-ticket)|PUT (profile|notifications\/read|accounts\/[\da-f-]{36}\/(card|limit))|(PUT|DELETE) (templates\/[\da-f-]{36}|notifications\/device))$/
+  /^(GET (wallet|accounts\/[\da-f-]{36}\/(statement|receipts\/[\da-f-]{36}))|DELETE schedules\/[\da-f-]{36}|POST (schedules|auth\/(login|register|demo|logout)|transfers|products|live-ticket)|PUT (cashback|profile|notifications\/read|accounts\/[\da-f-]{36}\/(card|limit))|(PUT|DELETE) (templates\/[\da-f-]{36}|notifications\/device))$/
 
 async function proxy(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join('/')
@@ -27,6 +27,15 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
       body: req.method === 'GET' || req.method === 'DELETE' ? undefined : await req.text(),
       signal: AbortSignal.timeout(12000),
     })
+    if (upstream.ok && upstream.headers.get('content-type')?.includes('application/pdf')) {
+      return new NextResponse(upstream.body, {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Cache-Control': 'no-store',
+          'Content-Disposition': upstream.headers.get('content-disposition') || 'attachment',
+        },
+      })
+    }
     const data = await upstream.json().catch(() => null)
     const result =
       starting && upstream.ok

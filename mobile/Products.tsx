@@ -1,8 +1,12 @@
+import { useTheme } from './Appearance'
 import { useState, useRef } from 'react'
 import { Pressable, Text, TextInput, StyleSheet, View, Alert } from 'react-native'
 import { randomUUID } from 'expo-crypto'
 import {
   client,
+  ApiError,
+  points,
+  monthName,
   currencies,
   designs,
   message,
@@ -44,6 +48,12 @@ export function Products({
   hidden: boolean
   done: (id?: string) => Promise<void>
 }) {
+  const s = productStyles(useTheme().light)
+  const program = wallet.cashback
+  const [picked, pickCategories] = useState(() =>
+    program.offers.filter((o) => o.selected).map((o) => o.id),
+  )
+  const dirty = program.offers.some((o) => o.selected !== picked.includes(o.id))
   const [step, view] = useState<Section | 'issue' | 'goal' | 'deposit' | 'plan'>(section)
   const [design, pick] = useState<Design>('IRIS')
   const [currency, denominate] = useState<Currency>('RUB')
@@ -61,6 +71,7 @@ export function Products({
       const id = await task()
       await done(id || undefined)
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'cashback_changed') await done()
       Alert.alert('Операция не выполнена', message(e))
     } finally {
       wait(false)
@@ -84,7 +95,7 @@ export function Products({
         accessibilityRole="button"
         style={[s.button, active && s.highlight]}
       >
-        <Text style={s.text}>{label}</Text>
+        <Text style={[s.text, active && { color: 'white' }]}>{label}</Text>
       </Pressable>
     )
   }
@@ -146,7 +157,7 @@ export function Products({
                 { backgroundColor: tones[d][0], borderColor: design === d ? 'white' : 'transparent' },
               ]}
             >
-              <Text style={s.text}>
+              <Text style={[s.text, { color: 'white' }]}>
                 {designs[d]} {d === design ? '✓' : ''}
               </Text>
             </Pressable>
@@ -158,12 +169,45 @@ export function Products({
   if (step === 'rewards')
     return (
       <>
-        <Text style={s.title}>Кешбэк · {fmt(wallet.rewards)}</Text>
+        <Text style={s.title}>Кешбэк · {hidden ? '••••' : points(wallet.rewards, false)}</Text>
         <Text style={s.sub}>
-          1% за покупки на всех картах в бонусных рублях. Один бонус равен одному деморублю.
+          {fmt(wallet.rewards)} · 1 балл = 1 ₽. Для валютных покупок используем учебный курс.
         </Text>
-        {Number(wallet.rewards) > 0 &&
-          button('Зачислить на основной счёт', () => send(() => ({ action: 'REDEEM' })), true)}
+        {!dirty &&
+          Number(wallet.rewards) > 0 &&
+          button('Зачислить на основной счёт', () => send(() => ({ action: 'REDEEM' })))}
+        <Text style={s.text}>
+          Категории · {monthName(program)} · {picked.length}/{program.maximum}
+        </Text>
+        <Text style={s.sub}>
+          Выберите до {program.maximum} категорий. По остальным покупкам вернём {program.base}%. Выбор
+          можно менять до конца месяца по UTC. Изменения действуют только на новые покупки.
+        </Text>
+        {program.offers.map((o) => {
+          const selected = picked.includes(o.id)
+          const disabled = !selected && picked.length >= program.maximum
+          return (
+            <Pressable
+              key={o.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected, disabled }}
+              disabled={disabled || busy}
+              style={[s.button, selected && s.highlight, disabled && { opacity: 0.55 }]}
+              onPress={() =>
+                pickCategories(selected ? picked.filter((id) => id !== o.id) : [...picked, o.id])
+              }
+            >
+              <Text style={[s.text, selected && { color: 'white' }]}>
+                {selected ? '✓ ' : ''}
+                {o.title} · {o.rate}%
+              </Text>
+              <Text style={[s.sub, selected && { color: 'white' }]}>{o.merchant}</Text>
+            </Pressable>
+          )
+        })}
+        {dirty &&
+          button('Сохранить категории', () => run(() => bank.cashback(program.month, picked)), true)}
+        <Text style={s.sub}>В следующем месяце категории нужно выбрать заново.</Text>
       </>
     )
   if (step === 'savings')
@@ -262,20 +306,27 @@ export function Products({
   )
 }
 
-const s = StyleSheet.create({
-  title: { fontSize: 24, color: 'white', fontWeight: '700' },
-  text: { fontSize: 15, color: 'white', fontWeight: '600' },
-  sub: { color: '#b8b6c8', lineHeight: 21 },
-  input: { padding: 16, fontSize: 17, color: 'white', backgroundColor: '#101015', borderRadius: 14 },
-  button: {
-    padding: 15,
-    borderRadius: 15,
-    backgroundColor: '#292934',
-    alignItems: 'center',
-    flexGrow: 1,
-  },
-  highlight: { backgroundColor: '#8355f8' },
-  row: { flexDirection: 'row', gap: 9 },
-  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  design: { width: '47%', padding: 17, borderRadius: 14, borderWidth: 2 },
-})
+const productStyles = (light: boolean) =>
+  StyleSheet.create({
+    title: { fontSize: 24, color: light ? '#211e35' : 'white', fontWeight: '700' },
+    text: { fontSize: 15, color: light ? '#211e35' : 'white', fontWeight: '600' },
+    sub: { color: light ? '#68627e' : '#b8b6c8', lineHeight: 21 },
+    input: {
+      padding: 16,
+      fontSize: 17,
+      color: light ? '#211e35' : 'white',
+      backgroundColor: light ? '#f5f4fb' : '#101015',
+      borderRadius: 14,
+    },
+    button: {
+      padding: 15,
+      borderRadius: 15,
+      backgroundColor: light ? '#e9e7f6' : '#292934',
+      alignItems: 'center',
+      flexGrow: 1,
+    },
+    highlight: { backgroundColor: '#8355f8' },
+    row: { flexDirection: 'row', gap: 9 },
+    choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+    design: { width: '47%', padding: 17, borderRadius: 14, borderWidth: 2 },
+  })
