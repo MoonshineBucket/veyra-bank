@@ -15,6 +15,8 @@ import com.veyra.bank.notifications.Devices;
 import com.veyra.bank.notifications.Inbox;
 import com.veyra.bank.products.Plan;
 import com.veyra.bank.products.Plans;
+import com.veyra.bank.transfer.Cashback;
+import com.veyra.bank.transfer.Schedules;
 import com.veyra.bank.transfer.Templates;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -53,6 +55,8 @@ class WalletController {
     private final Plans plans;
     private final Inbox inbox;
     private final Devices devices;
+    private final Cashback cashback;
+    private final Schedules schedules;
     private final Templates templates;
     private final Expenses expenses;
     private final ApplicationEventPublisher events;
@@ -64,7 +68,7 @@ class WalletController {
         var details = accounts.forOwner(owner).stream().map(this::details).toList();
         return new Wallet(true, customers.get(owner), details, Exchange.RATES,
                 bookings.rewards(owner).toPlainString(), plans.active(owner), templates.list(owner),
-                inbox.latest(owner), devices.status(principal));
+                inbox.latest(owner), devices.status(principal), cashback.program(owner), schedules.list(owner));
     }
 
     private Details details(Account account) {
@@ -114,5 +118,6 @@ class WalletController {
                    List<Expenses.Daily> expenses) {}
     record Wallet(boolean demo, Customer customer, List<Details> accounts, Map<String, Integer> rates,
                   String rewards, List<Plan> plans, List<Templates.Saved> templates,
-                  List<Inbox.Notice> notices, Devices.Status push) {}
+                  List<Inbox.Notice> notices, Devices.Status push, Cashback.Program cashback,
+                  List<Schedules.Plan> schedules) {}
 }

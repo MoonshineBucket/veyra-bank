@@ -28,6 +28,13 @@ public class Bookings {
                 """).params(customer, key).query(Booking.class).optional();
     }
 
+    public record Earned(String points, int rate) {}
+
+    public Earned earned(UUID id) {
+        return jdbc.sql("select bonus_delta::text as points, cashback_rate as rate from ledger_transfer where id=?")
+                .param(id).query(Earned.class).single();
+    }
+
     public BigDecimal rewards(UUID owner) {
         return jdbc.sql("select coalesce(sum(bonus_delta),0.00) from ledger_transfer where requested_by=?")
                 .param(owner).query(BigDecimal.class).single();
@@ -36,24 +43,24 @@ public class Bookings {
     public BigDecimal spentToday(UUID account) {
         return jdbc.sql("""
                 select coalesce(sum(amount),0.00) from ledger_transfer
-                where source_id=? and is_purchase and booked_at >= date_trunc('day', clock_timestamp(), 'UTC')
+                where source_id=? and is_purchase and booked_at >= date_trunc('day', now(), 'UTC')
                 """).param(account).query(BigDecimal.class).single();
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void book(UUID customer, UUID key, Booking booking, boolean purchase, BigDecimal bonus) {
+    public void book(UUID customer, UUID key, Booking booking, int rate, BigDecimal bonus) {
         jdbc.sql("""
                 insert into ledger_transfer (id, source_id, destination_id, currency, amount,
-                    description, booked_at, requested_by, request_key, is_purchase, bonus_delta)
-                select ?, id, ?, currency, ?, ?, clock_timestamp(), ?, ?, ?, ? from bank_account where id=?
+                    description, booked_at, requested_by, request_key, is_purchase, bonus_delta, cashback_rate)
+                select ?, id, ?, currency, ?, ?, now(), ?, ?, ?, ?, nullif(?,0) from bank_account where id=?
                 """).params(booking.id(), booking.destinationId(), booking.amount(), booking.description(),
-                        customer, key, purchase, bonus, booking.sourceId()).update();
+                        customer, key, rate > 0, bonus, rate, booking.sourceId()).update();
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void exchange(UUID owner, UUID key, Booking order, String source, String target, BigDecimal credit) {
         book(owner, key, new Booking(order.id(), order.sourceId(), Exchange.settlement(source),
-                order.amount(), order.description()), false, BigDecimal.ZERO);
+                order.amount(), order.description()), 0, BigDecimal.ZERO);
         jdbc.sql("""
                 insert into ledger_transfer(id,source_id,destination_id,currency,amount,description,booked_at,exchange_debit)
                 values (gen_random_uuid(),?,?,?,?,?,clock_timestamp(),?)

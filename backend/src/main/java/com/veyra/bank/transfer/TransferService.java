@@ -31,6 +31,7 @@ import static org.springframework.http.HttpStatus.*;
 @RequiredArgsConstructor
 class TransferService {
 
+    private final Cashback cashback;
     private final Customers customers;
     private final WalletAccounts accounts;
     private final Bookings bookings;
@@ -60,7 +61,15 @@ class TransferService {
     }
 
     @Transactional
-    public UUID submit(UUID owner, UUID key, Request request) {
+    public TransferController.Receipt submit(UUID owner, UUID key, Request request) {
+        var id = execute(owner, key, request);
+        if (request.kind() != Kind.PURCHASE) return new TransferController.Receipt(id, null, null);
+        var earned = bookings.earned(id);
+        return new TransferController.Receipt(id, earned.points(), earned.rate());
+    }
+
+    // The scheduler also runs this method inside its own transaction.
+    UUID execute(UUID owner, UUID key, Request request) {
         var amount = amount(request);
         customers.lockForRequest(owner);
         var mine = accounts.forOwner(owner);
@@ -85,9 +94,13 @@ class TransferService {
             if (converted.signum() == 0) throw new ResponseStatusException(BAD_REQUEST, "exchange_too_small");
             bookings.exchange(owner, key, posting, account.currency(), target, converted);
         } else {
+            int rate = purchase ? cashback.program(owner).rate(request.category()) : 0;
+            if (purchase && request.expectedRate() != null && request.expectedRate() != rate)
+                throw new ResponseStatusException(CONFLICT, "cashback_changed");
             var bonus = purchase ? Exchange.convert(amount, account.currency(), "RUB")
-                    .movePointLeft(2).setScale(2, RoundingMode.DOWN) : BigDecimal.ZERO;
-            bookings.book(owner, key, posting, purchase, bonus);
+                    .multiply(BigDecimal.valueOf(rate)).movePointLeft(2).setScale(2, RoundingMode.DOWN)
+                    : BigDecimal.ZERO;
+            bookings.book(owner, key, posting, rate, bonus);
         }
         events.publishEvent(new WalletChanged(owner, posting.description(),
                 request.kind() == Kind.TOP_UP ? amount : amount.negate(), account.currency()));
@@ -112,6 +125,8 @@ class TransferService {
     }
 
     private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
+        if (request.kind() != Kind.PURCHASE && (request.category() != null || request.expectedRate() != null))
+            throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         boolean own = request.kind() == Kind.OWN || request.kind() == Kind.EXCHANGE;
         if (own != (request.destinationId() != null) || (request.kind() == Kind.USER) != (request.username() != null)) {
             throw new ResponseStatusException(BAD_REQUEST, "invalid_recipient");
@@ -135,7 +150,8 @@ class TransferService {
                 yield new Booking(id, account.id(), recipient, amount, "Перевод Veyra");
             }
             case TOP_UP -> new Booking(id, Exchange.settlement(account.currency()), account.id(), amount, "Пополнение");
-            case PURCHASE -> new Booking(id, account.id(), Exchange.merchant(account.currency()), amount, "Покупка по карте");
+            case PURCHASE -> new Booking(id, account.id(), Exchange.merchant(account.currency()), amount,
+                    request.category() == null ? "Покупка по карте" : request.category().merchant);
         };
     }
 }

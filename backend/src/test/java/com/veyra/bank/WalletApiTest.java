@@ -27,7 +27,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @Testcontainers
-@SpringBootTest
+@SpringBootTest(properties = "veyra.schedule.interval=3600000")
 @ActiveProfiles("demo")
 @AutoConfigureMockMvc
 class WalletApiTest {
@@ -444,5 +444,146 @@ class WalletApiTest {
         assertThat(rows.size()).isOne();
         assertThat(rows.at("/0/age").asInt()).isEqualTo(59);
         assertThat(rows.at("/0/amount").asString()).isEqualTo("2.50");
+    }
+
+    @Test
+    void cashbackUsesTheSelectedMonthAndPreservesTheOriginalReceipt() throws Exception {
+        var owner = session("demo", null);
+        var other = session("demo", null);
+        var month = wallet(owner).at("/cashback/month").asString();
+        String selected = """
+                {"month":"%s","categories":["CAFE","GROCERIES","TRANSPORT"]}
+                """.formatted(month);
+        update(owner, "cashback", selected.replace("TRANSPORT", "TRANSPORT\",\"HEALTH"))
+                .andExpect(status().isBadRequest());
+        update(owner, "cashback", selected.replace(month, "2000-01")).andExpect(status().isConflict());
+        update(owner, "cashback", selected).andExpect(status().isNoContent());
+        assertThat(wallet(other).at("/cashback/offers/0/selected").asBoolean()).isFalse();
+        var key = UUID.randomUUID();
+        var order = """
+                {"kind":"PURCHASE","accountId":"%s","category":"CAFE","expectedRate":7,"amount":"120.49"}
+                """.formatted(id(accounts(owner), 0));
+        var receipt = body(transfer(owner, key, order));
+        assertThat(receipt.path("cashback").asString()).isEqualTo("8.43");
+        assertThat(receipt.path("rate").asInt()).isEqualTo(7);
+        update(owner, "cashback", selected.replace("CAFE", "HEALTH")).andExpect(status().isNoContent());
+        assertThat(body(transfer(owner, key, order))).isEqualTo(receipt);
+        transfer(owner, key, order.replace("CAFE", "HEALTH")).andExpect(status().isConflict());
+        transfer(owner, UUID.randomUUID(), order).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("cashback_changed"));
+        assertThat(wallet(owner).path("rewards").asString()).isEqualTo("8.43");
+        body(product(owner, UUID.randomUUID(), "{\"action\":\"REDEEM\"}"));
+        assertThat(accounts(owner).at("/0/operations/1/cashback").asString()).isEqualTo("8.43");
+        assertThat(accounts(owner).at("/0/operations/1/rate").asInt()).isEqualTo(7);
+        assertThat(accounts(owner).at("/0/operations/0/cashback").isNull()).isTrue();
+    }
+
+    @Test
+    void previousMonthDoesNotCarryOverAndSmallPaymentsRoundDown() throws Exception {
+        var auth = session("demo", null);
+        var wallet = wallet(auth);
+        var owner = UUID.fromString(wallet.at("/customer/id").asString());
+        var account = id(wallet.path("accounts"), 0);
+        jdbc.sql("""
+                insert into cashback_choice(owner_id,month_start,category)
+                values (?, date_trunc('month',now() at time zone 'UTC') - interval '1 month', 'CAFE')
+                """).param(owner).update();
+        var purchase = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"0.99","category":"CAFE","expectedRate":1}
+                """.formatted(account);
+        var receipt = body(transfer(auth, UUID.randomUUID(), purchase));
+        assertThat(receipt.path("rate").asInt()).isEqualTo(1);
+        assertThat(receipt.path("cashback").asString()).isEqualTo("0.00");
+        assertThat(accounts(auth).at("/0/operations/0/cashback").asString()).isEqualTo("0.00");
+        var month = wallet.at("/cashback/month").asString();
+        update(auth, "cashback", """
+                {"month":"%s","categories":["CAFE","CAFE"]}
+                """.formatted(month)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void cashbackInForeignCurrencyUsesTheRubEquivalentAndRoundsDown() throws Exception {
+        var auth = session("demo", null);
+        var id = id(accounts(auth), 2);
+        update(auth, "cashback", """
+                {"month":"%s","categories":["CAFE"]}
+                """.formatted(wallet(auth).at("/cashback/month").asString())).andExpect(status().isNoContent());
+        body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"TOP_UP","accountId":"%s","amount":"1.01"}
+                """.formatted(id)));
+        body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"PURCHASE","accountId":"%s","category":"CAFE","amount":"1.01"}
+                """.formatted(id)));
+        assertThat(wallet(auth).at("/rewards").asString()).isEqualTo("6.36");
+    }
+
+    @Test
+    void pdfReceiptsArePrivateAndContainSettledPoints() throws Exception {
+        var auth = session("demo", null);
+        var id = id(accounts(auth), 0);
+        var payment = body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"PURCHASE","accountId":"%s","amount":"250.00"}
+                """.formatted(id)));
+        var path = "/api/v1/accounts/" + id + "/receipts/" + payment.path("id").asString();
+        var pdf = mvc.perform(get(path).header("Authorization", auth)).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF))
+                .andReturn().getResponse().getContentAsByteArray();
+        try (var document = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            var text = new org.apache.pdfbox.text.PDFTextStripper().getText(document);
+            assertThat(text).contains("Кешбэк", "+2,50", "Чек по операции");
+        }
+        mvc.perform(get(path).header("Authorization", session("demo", null))).andExpect(status().isNotFound());
+        mvc.perform(get(path.replace(id, id(accounts(auth), 1))).header("Authorization", auth))
+                .andExpect(status().isNotFound());
+    }
+
+    @Autowired com.veyra.bank.transfer.Schedules schedules;
+
+    @Test
+    void scheduledPaymentAcceptsMixedCaseAndStopsOnInsufficientFunds() throws Exception {
+        var auth = session("register", "schedule_sender");
+        var payee = session("register", "schedule_payee");
+        var key = UUID.randomUUID();
+        var order = """
+                {"order":{"kind":"USER","accountId":"%s","username":"Schedule_Payee","amount":"90000"},
+                "firstDue":"%s","frequency":"WEEKLY"}
+                """.formatted(id(accounts(auth), 0), java.time.Instant.now().plusSeconds(120));
+        for (int retry = 0; retry < 2; retry++) {
+            mvc.perform(post("/api/v1/schedules").header("Authorization", auth).header("Idempotency-Key", key)
+                    .contentType(MediaType.APPLICATION_JSON).content(order)).andExpect(status().isNoContent());
+        }
+        jdbc.sql("update scheduled_transfer set next_due=now()-interval '1 minute' where id=?").param(key).update();
+        schedules.processDue();
+        var plan = wallet(auth).at("/schedules/0");
+        assertThat(plan.path("username").asString()).isEqualTo("schedule_payee");
+        assertThat(plan.path("status").asString()).isEqualTo("FAILED");
+        assertThat(plan.path("failure").asString()).isEqualTo("insufficient_funds");
+        assertThat(accounts(payee).at("/0/balance").asString()).isEqualTo("80419.50");
+    }
+
+    @Test
+    void scheduledPaymentIsAtomicAndDoesNotRunTwice() throws Exception {
+        var auth = session("demo", null);
+        for (String frequency : List.of("ONCE", "MONTHLY", "WEEKLY")) {
+            UUID id = UUID.randomUUID();
+            String payload = """
+                    {"order":%s,"firstDue":"%s","frequency":"%s"}
+                    """.formatted(own(accounts(auth), "200.00"), java.time.Instant.now().plusSeconds(120), frequency);
+            for (int retry = 0; retry < 2; retry++) {
+                mvc.perform(post("/api/v1/schedules").header("Authorization", auth).header("Idempotency-Key", id)
+                        .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isNoContent());
+            }
+            jdbc.sql("update scheduled_transfer set next_due=now()-interval '1 minute' where id=?").param(id).update();
+            schedules.processDue();
+            schedules.processDue();
+            String expected = frequency.equals("ONCE") ? "DONE" : "ACTIVE";
+            assertThat(jdbc.sql("select status from scheduled_transfer where id=?").param(id)
+                    .query(String.class).single()).isEqualTo(expected);
+            if (expected.equals("ACTIVE")) {
+                mvc.perform(delete("/api/v1/schedules/" + id).header("Authorization", auth))
+                        .andExpect(status().isNoContent());
+            }
+        }
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("79819.50");
     }
 }

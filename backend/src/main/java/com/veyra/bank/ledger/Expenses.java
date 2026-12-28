@@ -23,6 +23,8 @@ public class Expenses {
                            when 'Супермаркет' then 'Продукты'
                            when 'Такси' then 'Транспорт'
                            when 'Кофейня' then 'Кафе и рестораны'
+                           when 'Кинотеатр' then 'Развлечения'
+                           when 'Аптека' then 'Здоровье'
                            when 'Подписки' then 'Развлечения'
                            when 'Перевод Veyra' then 'Переводы'
                            else 'Покупки'

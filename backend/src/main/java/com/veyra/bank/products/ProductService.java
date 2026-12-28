@@ -115,7 +115,7 @@ class ProductService {
             if (balance.signum() > 0) {
                 var label = plan.maturity() == null ? "Закрытие цели" : "Закрытие вклада";
                 bookings.book(owner, key, new Booking(UUID.randomUUID(), plan.id(), primary, balance, label),
-                        false, BigDecimal.ZERO);
+                        0, BigDecimal.ZERO);
             }
             if (plan.matured() && new BigDecimal(plan.interest()).signum() > 0) {
                 bookings.creditInterest(primary, new BigDecimal(plan.interest()));
@@ -130,7 +130,7 @@ class ProductService {
         if (ledger.statementFor(primary).balance().compareTo(amount) < 0)
             throw new ResponseStatusException(CONFLICT, "insufficient_funds");
         bookings.book(owner, key, new Booking(UUID.randomUUID(), primary, reserve, amount, label),
-                false, BigDecimal.ZERO);
+                0, BigDecimal.ZERO);
     }
 
     private UUID redeem(UUID owner, UUID primary, UUID key) {
@@ -139,7 +139,7 @@ class ProductService {
         var id = UUID.randomUUID();
         var source = Exchange.settlement("RUB");
         accounts.lockPair(source, primary);
-        bookings.book(owner, key, new Booking(id, source, primary, rewards, "Кешбэк"), false, rewards.negate());
+        bookings.book(owner, key, new Booking(id, source, primary, rewards, "Кешбэк"), 0, rewards.negate());
         return id;
     }
 

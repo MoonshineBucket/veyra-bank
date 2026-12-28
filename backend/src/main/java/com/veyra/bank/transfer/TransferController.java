@@ -19,14 +19,15 @@ class TransferController {
 
     @PostMapping("/api/v1/transfers")
     Receipt submit(Principal user, @RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody Request request) {
-        return new Receipt(transfers.submit(UUID.fromString(user.getName()), key, request));
+        return transfers.submit(UUID.fromString(user.getName()), key, request);
     }
 
     enum Kind { OWN, USER, TOP_UP, PURCHASE, EXCHANGE }
 
     record Request(@NotNull Kind kind, @NotNull UUID accountId, UUID destinationId,
                    @Pattern(regexp = "[A-Za-z][A-Za-z0-9_]{2,23}") String username,
-                   @NotNull @Pattern(regexp = "[0-9]{1,10}([.][0-9]{1,2})?") String amount) {}
+                   @NotNull @Pattern(regexp = "[0-9]{1,10}([.][0-9]{1,2})?") String amount,
+                   Cashback.Category category, Integer expectedRate) {}
 
-    record Receipt(UUID id) {}
+    record Receipt(UUID id, String cashback, Integer rate) {}
 }

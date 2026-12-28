@@ -11,5 +11,6 @@ public record Statement(BigDecimal balance, List<Entry> entries) {
         entries = List.copyOf(entries);
     }
 
-    public record Entry(UUID id, Instant bookedAt, String description, BigDecimal amount) {}
+    public record Entry(UUID id, Instant bookedAt, String description, BigDecimal amount,
+                        BigDecimal cashback, Integer rate) {}
 }
