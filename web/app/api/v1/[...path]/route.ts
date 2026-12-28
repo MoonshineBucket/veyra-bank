@@ -1,0 +1,55 @@
+import { NextRequest, NextResponse } from 'next/server'
+
+const backend = process.env.VEYRA_API_URL || 'http://127.0.0.1:8090'
+const cookie = 'veyra-session'
+const paths =
+  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers)|PUT accounts\/[\da-f-]{36}\/card)$/
+
+async function proxy(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+  const path = (await params).path.join('/')
+  if (!paths.test(req.method + ' ' + path)) return new NextResponse(null, { status: 404 })
+  // Non-simple requests require a same-origin client. Never forward cookies to Spring.
+  if (req.headers.get('x-veyra-client') !== '1' || req.headers.get('sec-fetch-site') === 'cross-site') {
+    return new NextResponse(null, { status: 403 })
+  }
+  const starting = path.startsWith('auth/') && path !== 'auth/logout'
+  const token = req.cookies.get(cookie)?.value
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  if (token && !starting) headers.set('Authorization', 'Bearer ' + token)
+  const key = req.headers.get('idempotency-key')
+  if (key) headers.set('Idempotency-Key', key)
+  try {
+    const upstream = await fetch(backend + '/api/v1/' + path, {
+      method: req.method,
+      headers,
+      cache: 'no-store',
+      redirect: 'error',
+      body: req.method === 'GET' ? undefined : await req.text(),
+      signal: AbortSignal.timeout(12000),
+    })
+    const data = await upstream.json().catch(() => null)
+    const result =
+      starting && upstream.ok
+        ? NextResponse.json({ authenticated: true })
+        : upstream.status === 204
+          ? new NextResponse(null, { status: 204 })
+          : NextResponse.json(data, { status: upstream.status })
+    if (starting && upstream.ok) {
+      result.cookies.set(cookie, data.token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        path: '/api/v1',
+        secure: req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https',
+        maxAge: 12 * 3600,
+      })
+    } else if (path === 'auth/logout' || (!starting && upstream.status === 401)) {
+      result.cookies.set(cookie, '', { path: '/api/v1', maxAge: 0 })
+    }
+    result.headers.set('Cache-Control', 'no-store')
+    return result
+  } catch {
+    return NextResponse.json({ error: 'offline' }, { status: 503 })
+  }
+}
+
+export { proxy as GET, proxy as POST, proxy as PUT }

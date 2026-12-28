@@ -1,0 +1,11 @@
+{
+  "name": "veyra-bank",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "web": "pnpm --filter @veyra/web dev",
+    "mobile": "pnpm --filter @veyra/mobile start",
+    "typecheck": "pnpm -r typecheck",
+    "build:web": "pnpm --filter @veyra/web build"
+  }
+}

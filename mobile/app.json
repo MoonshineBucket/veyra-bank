@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Veyra",
+    "slug": "veyra-bank",
+    "platforms": ["android", "ios"],
+    "version": "0.2.0",
+    "userInterfaceStyle": "dark",
+    "orientation": "portrait",
+    "plugins": [
+      "expo-secure-store"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.veyra.bank.demo"
+    },
+    "android": {
+      "package": "com.veyra.bank.demo"
+    }
+  }
+}
