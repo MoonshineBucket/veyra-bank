@@ -8,7 +8,7 @@ tar -xzf veyra-demo.tar.gz -C veyra-demo
 cd veyra-demo
 pnpm --filter @veyra/web... install --frozen-lockfile
 docker compose --profile demo up -d --wait
-curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8090/api/v1/demo/statement
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/api/v1/demo/statement
 pnpm --filter @veyra/web exec next start --hostname 127.0.0.1 --port 3000
 ```
 

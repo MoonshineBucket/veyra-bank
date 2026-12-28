@@ -50,8 +50,8 @@ jobs:
           pnpm --filter @veyra/web exec next start --hostname 127.0.0.1 --port 3000 &
           web=$!
           trap 'kill "$web" 2>/dev/null || true' EXIT
-          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8090/api/v1/demo/statement >/dev/null
-          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$VEYRA_WEB_URL/" >/dev/null
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/api/v1/demo/statement --output /dev/null
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors --connect-timeout 2 --max-time 5 "$VEYRA_WEB_URL/" --output /dev/null
           pnpm --filter @veyra/web e2e
       - name: Show API diagnostics
         if: failure()
