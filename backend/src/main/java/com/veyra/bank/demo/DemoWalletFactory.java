@@ -1,0 +1,44 @@
+package com.veyra.bank.demo;
+
+import com.veyra.bank.account.WalletAccounts;
+import com.veyra.bank.auth.CustomerCreated;
+import com.veyra.bank.card.Cards;
+import com.veyra.bank.ledger.Bookings;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Profile;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+
+import static com.veyra.bank.account.WalletAccounts.Kind.*;
+
+@Component
+@Profile("demo")
+@RequiredArgsConstructor
+class DemoWalletFactory {
+
+    private final WalletAccounts accounts;
+    private final Cards cards;
+    private final Bookings ledger;
+
+    @EventListener
+    void provision(CustomerCreated event) {
+        var current = accounts.open(event.id(), CURRENT, "Основной счёт");
+        var savings = accounts.open(event.id(), SAVINGS, "Накопительный");
+        cards.issue(current, "4821");
+        cards.issue(savings, "9064");
+
+        var employer = new UUID(0, 2);
+        var shop = new UUID(0, 3);
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        ledger.openingEntry(employer, savings, "45000.00", "Пополнение", now.minusDays(9));
+        ledger.openingEntry(employer, current, "85000.00", "Зарплата", now.minusDays(5));
+        ledger.openingEntry(current, shop, "1300.00", "Подписки", now.minusDays(3));
+        ledger.openingEntry(current, shop, "2450.50", "Супермаркет", now.minusDays(2));
+        ledger.openingEntry(current, shop, "520.00", "Такси", now.minusDays(1));
+        ledger.openingEntry(current, shop, "310.00", "Кофейня", now.minusMinutes(12));
+    }
+}

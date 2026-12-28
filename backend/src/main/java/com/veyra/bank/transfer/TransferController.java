@@ -1,0 +1,32 @@
+package com.veyra.bank.transfer;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Profile;
+import org.springframework.web.bind.annotation.*;
+
+import java.security.Principal;
+import java.util.UUID;
+
+@Profile("demo")
+@RestController
+@RequiredArgsConstructor
+class TransferController {
+
+    private final TransferService transfers;
+
+    @PostMapping("/api/v1/transfers")
+    Receipt submit(Principal user, @RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody Request request) {
+        return new Receipt(transfers.submit(UUID.fromString(user.getName()), key, request));
+    }
+
+    enum Kind { OWN, USER, TOP_UP, PURCHASE }
+
+    record Request(@NotNull Kind kind, @NotNull UUID accountId, UUID destinationId,
+                   @Pattern(regexp = "[A-Za-z][A-Za-z0-9_]{2,23}") String username,
+                   @NotNull @Pattern(regexp = "[0-9]{1,10}([.][0-9]{1,2})?") String amount) {}
+
+    record Receipt(UUID id) {}
+}

@@ -9,7 +9,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,11 +32,4 @@ class DemoStatementController {
     }
 
     record StatementResponse(boolean demo, Account account, String balance, List<Operation> operations) {}
-
-    record Operation(UUID id, Instant bookedAt, String description, String amount) {
-
-        static Operation from(Statement.Entry entry) {
-            return new Operation(entry.id(), entry.bookedAt(), entry.description(), entry.amount().toPlainString());
-        }
-    }
 }
