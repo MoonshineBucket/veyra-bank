@@ -1,0 +1,71 @@
+name: Verify and package Veyra
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      EXPO_NO_TELEMETRY: '1'
+      VEYRA_WEB_URL: http://127.0.0.1:3000
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the API with PostgreSQL in Testcontainers
+        run: ./backend/mvnw -f backend/pom.xml -B -ntp verify
+      - name: Build the web and mobile clients
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build:web
+          pnpm --filter @veyra/mobile exec expo export --platform android --platform ios --max-workers 2
+      - name: Exercise the production web build against the demo API
+        run: |
+          pnpm --filter @veyra/web exec playwright install --with-deps chromium
+          docker compose --profile demo up -d --wait
+          pnpm --filter @veyra/web exec next start --hostname 127.0.0.1 --port 3000 &
+          web=$!
+          trap 'kill "$web" 2>/dev/null || true' EXIT
+          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8090/api/v1/demo/statement >/dev/null
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$VEYRA_WEB_URL/" >/dev/null
+          pnpm --filter @veyra/web e2e
+      - name: Show API diagnostics
+        if: failure()
+        run: docker compose --profile demo logs --tail 100 api
+      - name: Stop demo services
+        if: always()
+        run: docker compose --profile demo down
+      - name: Package demo
+        run: bash scripts/package-demo.sh
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        with:
+          name: veyra-demo-${{ github.sha }}
+          path: dist/veyra-demo.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
