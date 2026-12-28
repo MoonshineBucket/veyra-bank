@@ -1,0 +1,14 @@
+# Build and local configuration
+target/
+.env
+.env.*
+!.env.example
+
+# IDEs
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.vscode/
+.DS_Store

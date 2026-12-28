@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/veyra_demo
+    username: veyra
+    password: local-demo
+  flyway:
+    locations: classpath:db/migration,classpath:db/demo
