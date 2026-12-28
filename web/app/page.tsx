@@ -2,6 +2,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Bell,
+  Bookmark,
+  Settings2,
   ArrowDownLeft,
   ArrowUpRight,
   ChevronDown,
@@ -20,6 +23,10 @@ import {
 } from 'lucide-react'
 import { ManageCard, Issue, Rewards, Savings } from './products'
 import {
+  avatarColors,
+  initial,
+  type Template,
+  type Period,
   symbols,
   palettes,
   watchWallet,
@@ -33,9 +40,14 @@ import {
 } from '@veyra/api-client'
 import { ActionForm, Auth, api } from './actions'
 import { BankCard, Logo } from './card'
-import { category, date, List, Spending } from './operations'
+import { Inbox, Preferences, Templates } from './personal'
+import { category, date, List, Spending, Analytics } from './operations'
 
 type Panel =
+  | 'preferences'
+  | 'inbox'
+  | 'templates'
+  | 'analytics'
   | 'profile'
   | 'auth'
   | 'accounts'
@@ -87,7 +99,10 @@ async function currentWallet(): Promise<Wallet | null> {
 function Dashboard() {
   const cache = useQueryClient()
   const [index, show] = useState(0)
-  const [hidden, hide] = useState(false)
+  const [privacy, override] = useState<{ owner: string; hidden: boolean }>()
+  const [template, preset] = useState<Template>()
+  const [creating, create] = useState(false)
+  const [period, choosePeriod] = useState<Period>(7)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [op, detail] = useState<Operation | null>(null)
   const [error, setError] = useState('')
@@ -111,7 +126,24 @@ function Dashboard() {
       void refetch()
     })
   }, [owner, refetch])
+  useEffect(() => {
+    if (!owner) return
+    if (new URLSearchParams(location.search).has('inbox')) {
+      setPanel('inbox')
+      window.history.replaceState(null, '', location.pathname)
+    }
+    function clicked(e: MessageEvent) {
+      if (e.data === 'veyra.inbox') {
+        setPanel('inbox')
+        void refetch()
+      }
+    }
+    navigator.serviceWorker?.addEventListener('message', clicked)
+    return () => navigator.serviceWorker?.removeEventListener('message', clicked)
+  }, [owner, refetch])
   function open(p: Panel | null) {
+    preset(undefined)
+    create(false)
     setError('')
     setPanel(p)
   }
@@ -120,6 +152,7 @@ function Dashboard() {
     void refetch()
   }
   function changed() {
+    override(undefined)
     show(0)
     close()
     void cache.resetQueries({ queryKey: ['wallet'] })
@@ -146,6 +179,8 @@ function Dashboard() {
     )
 
   const { customer, accounts } = wallet
+  const hidden = privacy?.owner === customer.id ? privacy.hidden : customer.privateMode
+  const unread = wallet.notices.filter((n) => !n.seen).length
   const current = accounts[index] ?? accounts[0]
   const currency = current.account.currency
   const move = (step: number) => show((i) => adjacent(i, step, accounts.length))
@@ -216,8 +251,14 @@ function Dashboard() {
               <i />
               Демо
             </span>
+            <button className="icon-btn bell" aria-label="Уведомления" onClick={() => open('inbox')}>
+              <Bell size={20} />
+              {unread > 0 && <b>{unread}</b>}
+            </button>
             <button className="profile" onClick={() => open('profile')} aria-label="Профиль">
-              <span className="avatar">{customer.displayName[0].toUpperCase()}</span>
+              <span className="avatar" style={{ background: avatarColors[customer.avatar] }}>
+                {initial(customer.displayName)}
+              </span>
               <span>{customer.displayName}</span>
               <ChevronDown size={16} />
             </button>
@@ -250,7 +291,7 @@ function Dashboard() {
               <button
                 className="eye"
                 aria-label={hidden ? 'Показать суммы' : 'Скрыть суммы'}
-                onClick={() => hide(!hidden)}
+                onClick={() => override({ owner: customer.id, hidden: !hidden })}
               >
                 {hidden ? <EyeOff /> : <Eye />}
               </button>
@@ -318,6 +359,16 @@ function Dashboard() {
             </span>
             <ChevronRight />
           </button>
+          <button onClick={() => open('templates')}>
+            <Bookmark />
+            <span>
+              Шаблоны
+              <small>
+                {wallet.templates.length ? 'Сохранено · ' + wallet.templates.length : 'Быстрые переводы'}
+              </small>
+            </span>
+            <ChevronRight />
+          </button>
           <button onClick={() => open('rewards')}>
             <Gift />
             <span>
@@ -337,14 +388,24 @@ function Dashboard() {
             </div>
             <List currency={currency} items={current.operations} hidden={hidden} onOpen={receipt} />
           </section>
-          <Spending currency={currency} items={current.operations} hidden={hidden} />
+          <Spending
+            currency={currency}
+            items={current.expenses}
+            days={period}
+            setDays={choosePeriod}
+            hidden={hidden}
+            open={() => open('analytics')}
+          />
         </div>
         <footer>Veyra Bank · Демонстрационный режим · Все средства виртуальные</footer>
       </main>
       {panel && (
-        <Modal key={panel} wide={panel === 'history'} close={close}>
+        <Modal key={panel} wide={panel === 'history' || panel === 'analytics'} close={close}>
           {action && (
             <ActionForm
+              template={template}
+              creating={creating}
+              templates={() => open('templates')}
               hidden={hidden}
               initial={panel}
               current={current}
@@ -354,6 +415,36 @@ function Dashboard() {
               onDone={refresh}
               close={close}
               login={() => open('auth')}
+            />
+          )}
+          {panel === 'preferences' && (
+            <Preferences
+              wallet={wallet}
+              saved={() => {
+                override(undefined)
+                refresh()
+                close()
+              }}
+            />
+          )}
+          {panel === 'inbox' && <Inbox wallet={wallet} hidden={hidden} refresh={refresh} />}
+          {panel === 'analytics' && (
+            <Analytics current={current} hidden={hidden} days={period} setDays={choosePeriod} />
+          )}
+          {panel === 'templates' && (
+            <Templates
+              wallet={wallet}
+              hidden={hidden}
+              refresh={refresh}
+              create={() => {
+                open('OWN')
+                create(true)
+              }}
+              use={(t) => {
+                show(accounts.findIndex((a) => a.account.id === t.accountId))
+                open(t.kind)
+                preset(t)
+              }}
             />
           )}
           {panel === 'history' && (
@@ -433,6 +524,10 @@ function Dashboard() {
                   Войти или зарегистрироваться
                 </button>
               )}
+              <button className="secondary full" onClick={() => open('preferences')}>
+                <Settings2 size={18} />
+                Настройки профиля
+              </button>
               <button disabled={busy} className="secondary full" onClick={() => run(api.logout, true)}>
                 <LogOut size={18} />
                 Выйти

@@ -1,6 +1,6 @@
 {
   "name": "@veyra/mobile",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -10,8 +10,10 @@
   "dependencies": {
     "@veyra/api-client": "workspace:*",
     "expo": "56.0.24",
+    "expo-constants": "~56.0.27",
     "expo-crypto": "~56.0.5",
     "expo-linear-gradient": "~56.0.4",
+    "expo-notifications": "~56.0.26",
     "expo-secure-store": "~56.0.4",
     "react": "19.2.3",
     "react-dom": "19.2.3",

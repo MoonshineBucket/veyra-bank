@@ -1061,7 +1061,7 @@ form input {
 }
 .shortcuts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 18px;
   margin: 0 0 22px;
 }
@@ -1212,5 +1212,254 @@ progress {
   }
   .actions {
     margin-bottom: 9px;
+  }
+}
+
+.user {
+  gap: 20px;
+}
+.profile span:nth-child(2) {
+  white-space: nowrap;
+}
+.icon-btn,
+.unread {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  color: #c2bfd7;
+  flex-shrink: 0;
+}
+.icon-btn:hover,
+.unread:hover {
+  background: #ffffff0b;
+}
+.bell {
+  position: relative;
+}
+.bell b {
+  position: absolute;
+  top: -3px;
+  right: -5px;
+  padding: 2px 4px;
+  line-height: 13px;
+  font-size: 10px;
+  background: #8659fe;
+  border-radius: 12px;
+  min-width: 17px;
+  color: white;
+}
+.shortcuts button {
+  padding: 16px;
+  gap: 12px;
+  font-size: 15px;
+}
+.shortcuts button:nth-child(3) svg:first-child {
+  color: #81afff;
+  background: #347fff1f;
+}
+.shortcuts small {
+  font-size: 12px;
+}
+.deeper {
+  margin-top: 15px;
+}
+.ring strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.colors {
+  display: flex;
+  gap: 18px;
+  margin-block: 16px 27px;
+}
+.colors .avatar {
+  width: 50px;
+  height: 50px;
+  font-size: 21px;
+}
+.colors button[aria-pressed='true'] {
+  outline: 2px solid white;
+  outline-offset: 4px;
+}
+.check-line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-block: 24px;
+}
+.check-line input {
+  accent-color: #906eff;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+}
+.inbox-row,
+.use-template {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.inbox-row {
+  border-bottom: 1px solid var(--line);
+  padding: 16px 0;
+  font-size: 14px;
+}
+.inbox-row > svg,
+.use-template svg {
+  flex-shrink: 0;
+  color: #ae91ff;
+}
+.inbox-row span,
+.use-template {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inbox-row small {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.inbox-row > b {
+  max-width: 38%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.inbox-row .unread {
+  width: 24px;
+}
+.unread:before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 100%;
+  background: #a277ff;
+}
+.danger,
+.tabs button.danger {
+  color: #ff95a8;
+}
+.mark,
+.empty {
+  margin-top: 25px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.75fr;
+  gap: 10px;
+}
+.stats div {
+  background: #ffffff08;
+  padding: 15px;
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+}
+.stats b {
+  font-size: 19px;
+  display: block;
+  margin-top: 8px;
+}
+.bars,
+.axis {
+  display: flex;
+  justify-content: space-between;
+}
+.bars {
+  gap: 4px;
+  height: 124px;
+  margin-top: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.bars button {
+  height: 100%;
+  align-items: flex-end;
+  flex: 1;
+}
+.bars i {
+  display: block;
+  width: 100%;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(#bc97ff, #7047dc);
+}
+.bars button[aria-pressed='true'] i,
+.bars button:hover i {
+  background: #5ad8c4;
+}
+.axis {
+  margin-block: 8px 18px;
+}
+@media (max-width: 1110px) {
+  .shortcuts svg:last-child {
+    display: none;
+  }
+  .shortcuts button {
+    padding-inline: 10px;
+    gap: 8px;
+  }
+  .shortcuts small {
+    font-size: 11px;
+  }
+  .user {
+    gap: 10px;
+  }
+  nav {
+    margin-left: 0;
+    gap: 22px;
+  }
+}
+@media (max-width: 930px) {
+  .shortcuts small {
+    display: none;
+  }
+  .shortcuts button {
+    padding: 12px 8px;
+    gap: 5px;
+    font-size: 14px;
+    justify-content: center;
+  }
+  .shortcuts svg:first-child {
+    width: 32px;
+    height: 32px;
+    padding: 6px;
+  }
+}
+@media (max-width: 740px) {
+  .shortcuts button {
+    padding: 11px 1px;
+    font-size: clamp(10px, 2.85vw, 13px);
+  }
+  .shortcuts svg:first-child {
+    height: 27px;
+    width: 27px;
+    padding: 3px;
+  }
+  .stats {
+    gap: 5px;
+  }
+  .stats div {
+    padding: 10px;
+  }
+  .stats b {
+    font-size: 15px;
+  }
+  .stats small {
+    font-size: 11px;
+  }
+  .bars {
+    gap: 2px;
+  }
+  .inbox-row {
+    gap: 7px;
+  }
+}
+@media (max-width: 365px) {
+  .shortcuts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .badge {
+    display: none;
   }
 }

@@ -16,7 +16,18 @@ import {
   ShoppingCart,
   TvMinimalPlay,
 } from 'lucide-react'
-import { money, type Currency, type Operation } from '@veyra/api-client'
+import {
+  money,
+  dayLabel,
+  minorMoney,
+  periods,
+  expensesFor,
+  type Details,
+  type Expense,
+  type Period,
+  type Currency,
+  type Operation,
+} from '@veyra/api-client'
 
 const entries = {
   'Пополнение цели': [PiggyBank, 'Сбережения', '#54d7bb'],
@@ -118,31 +129,21 @@ export function List({
   )
 }
 
+type PeriodProps = { days: Period; setDays: (days: Period) => void; hidden: boolean }
 export function Spending({
   items,
-  hidden,
   currency,
-}: {
-  items: Operation[]
-  hidden: boolean
+  hidden,
+  days,
+  setDays,
+  open,
+}: PeriodProps & {
+  items: Expense[]
   currency: Currency
+  open: () => void
 }) {
-  const [days, setDays] = useState('7')
-  const groups = new Map<string, { color: string; sum: number }>()
-  for (const op of items) {
-    if (
-      !op.amount.startsWith('-') ||
-      ['Между своими счетами', 'Открытие вклада', 'Пополнение цели'].includes(op.description) ||
-      op.description.startsWith('Обмен ') ||
-      Date.now() - Date.parse(op.bookedAt) > Number(days) * 86400000
-    )
-      continue
-    const [, label, color] = category(op.description)
-    groups.set(label, { color, sum: (groups.get(label)?.sum || 0) - Number(op.amount.replace('.', '')) })
-  }
-  const lines = Array.from(groups.entries()).sort((a, b) => b[1].sum - a[1].sum)
-  const total = lines.reduce((acc, [, v]) => acc + v.sum, 0)
-  const fmt = (n: number) => (hidden ? '••••' : money((n / 100).toFixed(2), false, currency))
+  const { lines, total } = expensesFor(items, days)
+  const fmt = (value: number) => (hidden ? '••••' : minorMoney(value, currency))
   let offset = 0
   return (
     <section className="panel spend">
@@ -151,24 +152,28 @@ export function Spending({
         <label className="period">
           {days} дн.
           <ChevronDown size={16} />
-          <select aria-label="Период расходов" value={days} onChange={(e) => setDays(e.target.value)}>
-            <option value="1">За сутки</option>
+          <select
+            aria-label="Период расходов"
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value) as Period)}
+          >
+            <option value="1">За сегодня</option>
             <option value="7">За 7 дней</option>
             <option value="30">За 30 дней</option>
           </select>
         </label>
       </div>
-      <div className="ring">
+      <button className="ring" aria-label="Открыть аналитику расходов" onClick={open}>
         <svg viewBox="0 0 120 120" aria-hidden="true">
           <circle cx="60" cy="60" r="52" stroke="var(--line)" strokeWidth="10" fill="none" />
           {!hidden &&
-            lines.map(([title, { sum, color }]) => {
+            lines.map(({ label, sum, color }) => {
               const part = (sum * 100) / total
               const start = offset
               offset += part
               return (
                 <circle
-                  key={title}
+                  key={label}
                   cx="60"
                   cy="60"
                   r="52"
@@ -186,16 +191,130 @@ export function Spending({
           <small>Потрачено</small>
           <strong>{fmt(total)}</strong>
         </span>
-      </div>
-      {lines.map(([label, group]) => (
+      </button>
+      {lines.map(({ label, color, sum }) => (
         <div key={label} className="legend">
-          <i style={{ background: group.color }} />
+          <i style={{ background: color }} />
           {label}
-          <b>{fmt(group.sum)}</b>
+          <b>{fmt(sum)}</b>
         </div>
       ))}
       {!lines.length && <p className="muted">Расходов за этот период нет</p>}
-      {items.length === 20 && <small className="notice">По последним 20 операциям счёта</small>}
+      <button className="all deeper" onClick={open}>
+        Аналитика расходов
+        <ChevronRight size={16} />
+      </button>
     </section>
+  )
+}
+
+export function Analytics({ current, hidden, days, setDays }: PeriodProps & { current: Details }) {
+  const [selected, select] = useState<number>()
+  const { total, timeline, count, average, previous, change, lines } = expensesFor(
+    current.expenses,
+    days,
+  )
+  const max = Math.max(...timeline, 1)
+  const fmt = (n: number) => (hidden ? '••••' : minorMoney(n, current.account.currency))
+  const groups =
+    selected === undefined
+      ? lines
+      : expensesFor(
+          current.expenses.filter((row) => row.age === selected),
+          days,
+        ).lines
+  const subtotal = selected === undefined ? total : timeline[days - selected - 1]
+  return (
+    <>
+      <h2>Аналитика расходов</h2>
+      <p className="muted">
+        {current.account.name} · {current.account.currency} · по UTC
+      </p>
+      <div className="tabs">
+        {periods.map((p) => (
+          <button
+            key={p}
+            className={p === days ? 'active' : ''}
+            onClick={() => {
+              setDays(p)
+              select(undefined)
+            }}
+          >
+            {p === 1 ? 'Сегодня' : p + ' дней'}
+          </button>
+        ))}
+      </div>
+      <div className="stats">
+        <div>
+          <small>Потрачено</small>
+          <b>{fmt(total)}</b>
+        </div>
+        <div>
+          <small>В среднем в день</small>
+          <b>{fmt(average)}</b>
+        </div>
+        <div>
+          <small>Операций</small>
+          <b>{hidden ? '••' : count}</b>
+        </div>
+      </div>
+      <p className="muted">
+        {days === 1 ? 'Вчера' : 'Предыдущие ' + days + ' дней'} · {fmt(previous)}
+        {!hidden && change !== null && (
+          <b className={change <= 0 ? 'positive' : 'danger'}>
+            {' '}
+            · {change > 0 ? '+' : ''}
+            {change}%
+          </b>
+        )}
+      </p>
+      {!hidden && days > 1 && total > 0 && (
+        <>
+          <div className="bars">
+            {timeline.map((n, i) => {
+              const age = days - i - 1
+              const title = dayLabel(age) + ' · ' + fmt(n)
+              return (
+                <button
+                  aria-pressed={selected === age}
+                  aria-label={title}
+                  title={title}
+                  key={age}
+                  onClick={() => select(age === selected ? undefined : age)}
+                >
+                  <i
+                    style={{ height: Math.max((n / max) * 100, n ? 5 : 2) + '%', opacity: n ? 1 : 0.22 }}
+                  />
+                </button>
+              )
+            })}
+          </div>
+          <div className="axis">
+            <small>{dayLabel(days - 1)}</small>
+            <small>Сегодня</small>
+          </div>
+        </>
+      )}
+      <div className="panel-head">
+        <h3>{selected === undefined ? 'По категориям' : dayLabel(selected) + ' · ' + fmt(subtotal)}</h3>
+        {selected !== undefined && (
+          <button className="all" onClick={() => select(undefined)}>
+            Весь период
+          </button>
+        )}
+      </div>
+      {groups.map(({ label, sum, color }) => (
+        <div key={label} className="legend">
+          <i style={{ background: color }} />
+          {label}
+          {!hidden && <small>{Math.round((sum * 100) / subtotal)}%</small>}
+          <b>{fmt(sum)}</b>
+        </div>
+      ))}
+      {!groups.length && <p className="muted">Расходов нет</p>}
+      <small className="notice">
+        Учитываются покупки и переводы другим клиентам. Перемещения между своими счетами исключены.
+      </small>
+    </>
   )
 }

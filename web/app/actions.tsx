@@ -14,6 +14,7 @@ import {
   money,
   prepare,
   destinationsFor,
+  type Template,
   type Details,
   type Kind,
   estimate,
@@ -33,6 +34,9 @@ const icons = {
 }
 
 export function ActionForm({
+  template,
+  creating,
+  templates,
   initial,
   current,
   accounts,
@@ -43,6 +47,9 @@ export function ActionForm({
   close,
   login,
 }: {
+  template?: Template
+  creating: boolean
+  templates: () => void
   initial: Kind
   current: Details
   accounts: Details[]
@@ -56,11 +63,11 @@ export function ActionForm({
   const [kind, pick] = useState<Kind>(initial)
   const currency = current.account.currency
   const currencySymbol = symbols[currency]
-  const [destinationId, target] = useState('')
+  const [destinationId, target] = useState(template?.destinationId ?? '')
   const destinations = destinationsFor(accounts, current, initial === 'EXCHANGE')
   const other = destinations.find((d) => d.account.id === destinationId) ?? destinations[0]
   const fx = (kind === 'OWN' || kind === 'EXCHANGE') && other.account.currency !== currency
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(template?.amount.replace('.', ',') ?? '')
   let preview = ''
   if (fx && value) {
     try {
@@ -71,7 +78,10 @@ export function ActionForm({
       )
     } catch {}
   }
-  const [payee, setPayee] = useState('')
+  const [payee, setPayee] = useState(template?.username ?? '')
+  const [saving, save] = useState(creating)
+  const [title, name] = useState(template?.title ?? '')
+  const [id] = useState(() => template?.id ?? crypto.randomUUID())
   const [error, setError] = useState('')
   const [order, setOrder] = useState<{ data: Order; key: string }>()
   const [busy, setBusy] = useState(false)
@@ -94,7 +104,15 @@ export function ActionForm({
       if (!order) {
         if (fx) estimate(value, currency, other.account.currency, rates)
         const requested = kind === 'OWN' || kind === 'EXCHANGE' ? (fx ? 'EXCHANGE' : 'OWN') : kind
-        setOrder({ data: prepare(requested, current, other, value, payee), key: crypto.randomUUID() })
+        const data = prepare(requested, current, other, value, payee, saving)
+        if (saving) {
+          setBusy(true)
+          await api.saveTemplate(id, title, data)
+          onDone()
+          templates()
+          return
+        }
+        setOrder({ data, key: crypto.randomUUID() })
         return
       }
       setBusy(true)
@@ -135,16 +153,36 @@ export function ActionForm({
     <form onSubmit={submit}>
       <Icon className="title-icon" />
       <h2>
-        {order
-          ? 'Подтверждение'
-          : payment
-            ? 'Оплатить покупку'
-            : topup
-              ? 'Пополнить счёт'
-              : fx
-                ? 'Обмен валют'
-                : 'Перевести'}
+        {saving
+          ? template
+            ? 'Изменить шаблон'
+            : 'Новый шаблон'
+          : order
+            ? 'Подтверждение'
+            : payment
+              ? 'Оплатить покупку'
+              : topup
+                ? 'Пополнить счёт'
+                : fx
+                  ? 'Обмен валют'
+                  : 'Перевести'}
       </h2>
+      {saving && (
+        <>
+          <label>
+            Название шаблона
+            <input
+              required
+              maxLength={40}
+              value={title}
+              onChange={(e) => name(e.target.value)}
+              placeholder="Например, на отпуск"
+            />
+          </label>
+          <small>Сохранение не списывает деньги.</small>
+        </>
+      )}
+      {!saving && !order && template && <p className="muted">Шаблон · {template.title}</p>}
       {order ? (
         <>
           <strong className="confirm-sum">{money(order.data.amount, false, currency)}</strong>
@@ -286,8 +324,32 @@ export function ActionForm({
         </button>
       ) : (
         <button className="primary full" type="submit" disabled={busy}>
-          {busy ? 'Обработка…' : order ? 'Подтвердить' : 'Продолжить'}
+          {busy ? 'Обработка…' : saving ? 'Сохранить шаблон' : order ? 'Подтвердить' : 'Продолжить'}
           <ArrowUpRight size={19} />
+        </button>
+      )}
+      {!order && !saving && !payment && !topup && (
+        <>
+          {!needsLogin && (
+            <button
+              type="button"
+              className="quiet full"
+              onClick={() => {
+                save(true)
+                setError('')
+              }}
+            >
+              {template ? 'Изменить шаблон' : 'Сохранить как шаблон'}
+            </button>
+          )}
+          <button type="button" className="quiet full" onClick={templates}>
+            Все шаблоны
+          </button>
+        </>
+      )}
+      {saving && (
+        <button type="button" className="quiet full" disabled={busy} onClick={templates}>
+          К шаблонам
         </button>
       )}
       {order && (

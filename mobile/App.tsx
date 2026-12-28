@@ -20,6 +20,8 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { LinearGradient } from 'expo-linear-gradient'
 import * as SecureStore from 'expo-secure-store'
+import { listen } from './push'
+import { Personal, Analytics } from './Personal'
 import { Products, tones, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
 import {
@@ -35,6 +37,9 @@ import {
   money,
   prepare,
   titles,
+  avatarColors,
+  initial,
+  type Template,
   type Kind,
   type Mode,
   type Order,
@@ -45,7 +50,16 @@ const base =
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
-type Screen = 'login' | 'register' | 'profile' | Section | Kind
+type Screen =
+  | 'preferences'
+  | 'inbox'
+  | 'templates'
+  | 'analytics'
+  | 'login'
+  | 'register'
+  | 'profile'
+  | Section
+  | Kind
 
 function Button({
   label,
@@ -77,7 +91,13 @@ export default function App() {
   const [page, setPage] = useState<Screen>()
   const [loading, load] = useState(true)
   const [busy, wait] = useState(false)
-  const [hidden, hide] = useState(false)
+  const [visibility, hide] = useState<boolean>()
+  const hidden = visibility ?? wallet?.customer.privateMode ?? false
+  const unread = wallet?.notices.filter((n) => !n.seen).length ?? 0
+  const [template, preset] = useState<Template>()
+  const [saving, save] = useState(false)
+  const [templateName, name] = useState('')
+  const templateId = useRef('')
   const [error, warn] = useState('')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
@@ -133,6 +153,10 @@ export default function App() {
 
   function open(next?: Screen) {
     setPage(next)
+    preset(undefined)
+    name('')
+    save(false)
+    templateId.current = ''
     setTarget('')
     warn('')
     setPassword('')
@@ -185,7 +209,15 @@ export default function App() {
       .finally(() => load(false))
   }, [])
   useEffect(() => {
-    if (!token || busy || page) return
+    if (!token) return
+    return listen(() => {
+      open('inbox')
+      void refresh(token)
+    })
+  }, [token])
+  useEffect(() => {
+    if (!token || busy || (page && page !== 'inbox' && page !== 'analytics' && page !== 'templates'))
+      return
     function update() {
       if (AppState.currentState === 'active') void refresh(token)
     }
@@ -203,6 +235,8 @@ export default function App() {
     const session = await client(base).session(mode, login, password)
     if (!session.token) throw new ApiError(500, 'missing_session')
     await SecureStore.setItemAsync(key, session.token)
+    if (token) await bank.logout().catch(() => {})
+    hide(undefined)
     generation.current++
     show(undefined)
     setToken(session.token)
@@ -227,8 +261,17 @@ export default function App() {
     if (!account || !other) return
     if (!pending) {
       if (fx && wallet) estimate(amount, currency, other.account.currency, wallet.rates)
+      const order = prepare(fx ? 'EXCHANGE' : kind, account, other, amount, username, saving)
+      if (saving) {
+        if (!templateName.trim()) throw new ApiError(400, 'invalid_request')
+        templateId.current ||= template?.id ?? randomUUID()
+        await bank.saveTemplate(templateId.current, templateName, order)
+        await refresh()
+        open('templates')
+        return
+      }
       confirm({
-        order: prepare(fx ? 'EXCHANGE' : kind, account, other, amount, username),
+        order,
         id: randomUUID(),
       })
       return
@@ -288,6 +331,36 @@ export default function App() {
         </>
       )
     if (!account || !other || !wallet) return null
+    if (screen === 'analytics') return <Analytics current={account} hidden={hidden} />
+    if (screen === 'templates' || screen === 'preferences' || screen === 'inbox')
+      return (
+        <Personal
+          screen={screen}
+          wallet={wallet}
+          bank={bank}
+          hidden={hidden}
+          busy={busy}
+          refresh={refresh}
+          run={perform}
+          saved={() => {
+            hide(undefined)
+            open()
+          }}
+          apply={(t) => {
+            open(t?.kind ?? 'OWN')
+            if (!t) {
+              save(true)
+              return
+            }
+            preset(t)
+            select(wallet.accounts.findIndex((a) => a.account.id === t.accountId))
+            setAmount(t.amount.replace('.', ','))
+            setTarget(t.destinationId ?? '')
+            setUsername(t.username ?? '')
+            name(t.title)
+          }}
+        />
+      )
     if (screen === 'profile')
       return (
         <>
@@ -300,6 +373,7 @@ export default function App() {
           {!wallet.customer.username && (
             <Button main label="Войти или зарегистрироваться" onPress={() => open('login')} />
           )}
+          <Button label="Настройки профиля" onPress={() => open('preferences')} />
           <Button disabled={busy} label="Выйти" onPress={() => perform(logout)} />
         </>
       )
@@ -348,11 +422,31 @@ export default function App() {
             : account.account.name
     return (
       <>
-        <Text style={s.title}>{titles[fx ? 'EXCHANGE' : screen]}</Text>
+        <Text style={s.title}>
+          {saving ? (template ? 'Изменить шаблон' : 'Новый шаблон') : titles[fx ? 'EXCHANGE' : screen]}
+        </Text>
+        {saving ? (
+          <>
+            <TextInput
+              style={s.input}
+              placeholder="Название шаблона"
+              placeholderTextColor="#a4a4b9"
+              maxLength={40}
+              value={templateName}
+              onChangeText={name}
+            />
+            <Text style={s.secondary}>Сохранение не списывает деньги.</Text>
+          </>
+        ) : (
+          template && <Text style={s.secondary}>Шаблон · {template.title}</Text>
+        )}
         {!pending && currency === 'RUB' && (screen === 'OWN' || screen === 'USER') && (
           <Button
             label={screen === 'OWN' ? titles.USER : titles.OWN}
-            onPress={() => open(screen === 'OWN' ? 'USER' : 'OWN')}
+            onPress={() => {
+              setPage(screen === 'OWN' ? 'USER' : 'OWN')
+              warn('')
+            }}
           />
         )}
         {screen === 'USER' && !wallet.customer.username ? (
@@ -419,9 +513,19 @@ export default function App() {
             <Button
               main
               disabled={busy}
-              label={pending ? 'Подтвердить' : 'Продолжить'}
+              label={saving ? 'Сохранить шаблон' : pending ? 'Подтвердить' : 'Продолжить'}
               onPress={() => perform(() => send(screen))}
             />
+            {!pending && !saving && (screen === 'OWN' || screen === 'USER' || screen === 'EXCHANGE') && (
+              <Button
+                label={template ? 'Изменить шаблон' : 'Сохранить как шаблон'}
+                disabled={busy}
+                onPress={() => {
+                  save(true)
+                  warn('')
+                }}
+              />
+            )}
             {pending && (
               <Button
                 disabled={busy}
@@ -451,9 +555,24 @@ export default function App() {
           <View style={s.row}>
             <Text style={s.brand}>Veyra</Text>
             {wallet && (
-              <Pressable accessibilityRole="button" onPress={() => open('profile')}>
-                <Text style={s.link}>{wallet.customer.displayName} · Демо</Text>
-              </Pressable>
+              <View style={[s.row, { flexShrink: 1 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Уведомления"
+                  onPress={() => open('inbox')}
+                  style={s.notification}
+                >
+                  <Text style={s.link}>Уведомления{unread ? ' · ' + unread : ''}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Профиль"
+                  onPress={() => open('profile')}
+                  style={[s.avatar, { backgroundColor: avatarColors[wallet.customer.avatar] }]}
+                >
+                  <Text style={s.initial}>{initial(wallet.customer.displayName)}</Text>
+                </Pressable>
+              </View>
             )}
           </View>
           {loading ? (
@@ -476,6 +595,9 @@ export default function App() {
             </View>
           ) : (
             <>
+              <Text numberOfLines={1} style={s.secondary}>
+                {wallet.customer.displayName} · Демо
+              </Text>
               <View style={s.row}>
                 <Pressable
                   hitSlop={10}
@@ -566,6 +688,14 @@ export default function App() {
                   <Text style={s.tab}>Кешбэк</Text>
                 </Pressable>
               </View>
+              <View style={s.row}>
+                <View style={s.fill}>
+                  <Button label="Шаблоны" onPress={() => open('templates')} />
+                </View>
+                <View style={s.fill}>
+                  <Button label="Аналитика" onPress={() => open('analytics')} />
+                </View>
+              </View>
               <Text style={s.heading}>Последние операции</Text>
               {!account.operations.length && (
                 <Text style={s.secondary}>По этому счёту пока нет операций</Text>
@@ -622,6 +752,9 @@ export default function App() {
 }
 
 const s = StyleSheet.create({
+  notification: { paddingVertical: 10 },
+  avatar: { height: 38, width: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  initial: { fontSize: 18, color: '#211638', fontWeight: '700' },
   root: { flex: 1, backgroundColor: '#101015' },
   fill: { flex: 1 },
   container: { padding: 22, gap: 14, paddingBottom: 44 },

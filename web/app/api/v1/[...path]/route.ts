@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const backend = process.env.VEYRA_API_URL || 'http://127.0.0.1:8090'
 const cookie = 'veyra-session'
 const paths =
-  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers|products|live-ticket)|PUT accounts\/[\da-f-]{36}\/(card|limit))$/
+  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers|products|live-ticket)|PUT (profile|notifications\/read|accounts\/[\da-f-]{36}\/(card|limit))|(PUT|DELETE) (templates\/[\da-f-]{36}|notifications\/device))$/
 
 async function proxy(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join('/')
@@ -24,7 +24,7 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
       headers,
       cache: 'no-store',
       redirect: 'error',
-      body: req.method === 'GET' ? undefined : await req.text(),
+      body: req.method === 'GET' || req.method === 'DELETE' ? undefined : await req.text(),
       signal: AbortSignal.timeout(12000),
     })
     const data = await upstream.json().catch(() => null)
@@ -35,6 +35,13 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
           ? new NextResponse(null, { status: 204 })
           : NextResponse.json(data, { status: upstream.status })
     if (starting && upstream.ok) {
+      if (token)
+        await fetch(backend + '/api/v1/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+          redirect: 'error',
+          signal: AbortSignal.timeout(3000),
+        }).catch(() => {})
       result.cookies.set(cookie, data.token, {
         httpOnly: true,
         sameSite: 'strict',
@@ -52,4 +59,4 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
   }
 }
 
-export { proxy as GET, proxy as POST, proxy as PUT }
+export { proxy as GET, proxy as POST, proxy as PUT, proxy as DELETE }

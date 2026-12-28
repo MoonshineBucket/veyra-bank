@@ -34,10 +34,29 @@ export type Details = {
   balance: string
   spentToday: string
   operations: Operation[]
+  expenses: Expense[]
+}
+export type Expense = { age: number; category: string; amount: string; purchases: number }
+export type Personal = { displayName: string; avatar: Design; privateMode: boolean }
+export type Notice = {
+  id: string
+  title: string
+  amount: string | null
+  currency: Currency | null
+  createdAt: string
+  seen: boolean
+}
+export type Template = Omit<Order, 'kind'> & {
+  kind: 'OWN' | 'EXCHANGE' | 'USER'
+  id: string
+  title: string
 }
 export type Wallet = {
+  templates: Template[]
+  notices: Notice[]
+  push: { enabled: boolean; publicKey: string }
   demo: true
-  customer: { id: string; username: string | null; displayName: string }
+  customer: Personal & { id: string; username: string | null }
   accounts: Details[]
   rates: Record<Currency, number>
   plans: Plan[]
@@ -61,6 +80,10 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  duplicate_template: 'Шаблон с таким названием уже есть',
+  template_not_found: 'Шаблон больше недоступен',
+  too_many_templates: 'Можно сохранить до 20 шаблонов',
+  unsupported_device: 'Сервис уведомлений этого устройства не поддерживается',
   invalid_credentials: 'Проверьте логин и пароль',
   invalid_request: 'Проверьте введённые данные',
   password_too_long: 'Пароль превышает 72 байта',
@@ -126,6 +149,13 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    profile: (profile: Personal) => send<void>('/profile', 'PUT', profile),
+    saveTemplate: (id: string, title: string, order: Order) =>
+      send<void>('/templates/' + id, 'PUT', { title: title.trim(), order }),
+    removeTemplate: (id: string) => send<void>('/templates/' + id, 'DELETE'),
+    read: (ids: string[]) => send<void>('/notifications/read', 'PUT', { ids }),
+    subscribe: (endpoint: string) => send<void>('/notifications/device', 'PUT', { endpoint }),
+    unsubscribe: () => send<void>('/notifications/device', 'DELETE'),
     logout: () => send<void>('/auth/logout', 'POST'),
     product: (payload: Product, key: string) => send<{ id: string }>('/products', 'POST', payload, key),
     limit: (accountId: string, amount: string) => {
@@ -177,12 +207,13 @@ export function prepare(
   other: Details,
   value: string,
   recipient: string,
+  template = false,
 ): Order {
   const amount = positive(value)
   const minor = Number(amount.replace('.', ''))
   if (kind === 'EXCHANGE' && from.account.currency === other.account.currency)
     throw new ApiError(400, 'invalid_recipient')
-  if (kind !== 'TOP_UP' && minor > Number(from.balance.replace('.', '')))
+  if (!template && kind !== 'TOP_UP' && minor > Number(from.balance.replace('.', '')))
     throw new ApiError(409, 'insufficient_funds')
   if (kind === 'PURCHASE' && from.card.frozen) throw new ApiError(409, 'card_frozen')
   if (kind === 'USER' && !/^[a-z][a-z0-9_]{2,23}$/i.test(recipient.trim()))
@@ -259,4 +290,67 @@ export function watchWallet(bank: ReturnType<typeof client>, origin: string, ref
     clearTimeout(retry)
     socket?.close()
   }
+}
+
+export const avatarColors: Record<Design, string> = {
+  IRIS: '#b89aff',
+  LAGOON: '#62dac8',
+  COBALT: '#87b3ff',
+  SUNSET: '#ff9d8b',
+}
+export function initial(name: string) {
+  return Array.from(name.trim())[0]?.toUpperCase() || 'V'
+}
+export function templateRoute(t: Template, accounts: Details[]) {
+  const name = (id?: string) => accounts.find((d) => d.account.id === id)?.account.name ?? 'Счёт'
+  return name(t.accountId) + ' → ' + (t.username ? '@' + t.username : name(t.destinationId))
+}
+export const expenseColors: Record<string, string> = {
+  Продукты: '#a88afa',
+  'Кафе и рестораны': '#f7ad65',
+  Транспорт: '#54d7bb',
+  Развлечения: '#679bff',
+  Переводы: '#e17dbe',
+  Покупки: '#f9878c',
+}
+export const periods = [1, 7, 30] as const
+export type Period = (typeof periods)[number]
+export function expensesFor(expenses: Expense[], days: Period) {
+  const groups = new Map<string, number>()
+  const timeline = Array.from({ length: days }, () => 0)
+  let total = 0,
+    previous = 0,
+    count = 0
+  for (const row of expenses) {
+    const minor = Number(row.amount.replace('.', ''))
+    if (row.age >= days) {
+      if (row.age < days * 2) previous += minor
+      continue
+    }
+    count += row.purchases
+    total += minor
+    timeline[days - row.age - 1] += minor
+    groups.set(row.category, (groups.get(row.category) ?? 0) + minor)
+  }
+  const lines = [...groups]
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, sum]) => ({ label, sum, color: expenseColors[label] ?? '#96a1bf' }))
+  return {
+    total,
+    count,
+    previous,
+    timeline,
+    lines,
+    average: Math.round(total / days),
+    change: previous ? Math.round(((total - previous) * 100) / previous) : null,
+  }
+}
+export const minorMoney = (value: number, currency: Currency) =>
+  money((value / 100).toFixed(2), false, currency)
+export function dayLabel(age: number) {
+  return new Date(Date.now() - age * 86400000).toLocaleDateString('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  })
 }
