@@ -37,12 +37,16 @@ class Sessions implements OpaqueTokenIntrospector {
 
     @Override
     public OAuth2AuthenticatedPrincipal introspect(String token) {
-        var id = jdbc.sql("""
-                select customer_id from login_session where token_hash = ? and expires_at > now()
-                """).param(digest(token)).query(UUID.class).optional()
+        var session = jdbc.sql("""
+                select customer_id, session_id from login_session where token_hash = ? and expires_at > now()
+                """).param(digest(token)).query(Login.class).optional()
                 .orElseThrow(() -> new BadOpaqueTokenException("Invalid or expired session"));
-        return new DefaultOAuth2AuthenticatedPrincipal(id.toString(), Map.of("sub", id.toString()), List.of());
+        String owner = session.customerId().toString();
+        return new DefaultOAuth2AuthenticatedPrincipal(owner,
+                Map.of("sub", owner, "sid", session.sessionId()), List.of());
     }
+
+    private record Login(UUID customerId, UUID sessionId) {}
 
     void revoke(String token) {
         jdbc.sql("delete from login_session where token_hash = ?").param(digest(token)).update();

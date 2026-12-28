@@ -8,16 +8,23 @@ import com.veyra.bank.card.Card;
 import com.veyra.bank.card.Cards;
 import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Exchange;
+import com.veyra.bank.ledger.Expenses;
 import com.veyra.bank.ledger.Ledger;
 import com.veyra.bank.live.WalletChanged;
+import com.veyra.bank.notifications.Devices;
+import com.veyra.bank.notifications.Inbox;
 import com.veyra.bank.products.Plan;
 import com.veyra.bank.products.Plans;
+import com.veyra.bank.transfer.Templates;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
+import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -44,21 +51,39 @@ class WalletController {
     private final Ledger ledger;
     private final Bookings bookings;
     private final Plans plans;
+    private final Inbox inbox;
+    private final Devices devices;
+    private final Templates templates;
+    private final Expenses expenses;
     private final ApplicationEventPublisher events;
 
     @GetMapping("/wallet")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    Wallet wallet(Principal principal) {
+    Wallet wallet(BearerTokenAuthentication principal) {
         UUID owner = UUID.fromString(principal.getName());
         var details = accounts.forOwner(owner).stream().map(this::details).toList();
         return new Wallet(true, customers.get(owner), details, Exchange.RATES,
-                bookings.rewards(owner).toPlainString(), plans.active(owner));
+                bookings.rewards(owner).toPlainString(), plans.active(owner), templates.list(owner),
+                inbox.latest(owner), devices.status(principal));
     }
 
     private Details details(Account account) {
         var statement = ledger.statementFor(account.id());
         return new Details(account, cards.forAccount(account.id()), statement.balance().toPlainString(),
-                statement.entries().stream().map(Operation::from).toList(), bookings.spentToday(account.id()).toPlainString());
+                statement.entries().stream().map(Operation::from).toList(), bookings.spentToday(account.id()).toPlainString(),
+                expenses.daily(account.id()));
+    }
+
+    record ProfileEdit(@NotBlank @Size(max = 32) @Pattern(regexp = "[^\\p{Cc}\\p{Cf}]+") String displayName,
+                       @NotNull Card.Design avatar, @NotNull Boolean privateMode) {}
+
+    @PutMapping("/profile")
+    @ResponseStatus(NO_CONTENT)
+    @Transactional
+    void customize(Principal user, @Valid @RequestBody ProfileEdit edit) {
+        UUID owner = UUID.fromString(user.getName());
+        customers.customize(owner, edit.displayName().strip(), edit.avatar().name(), edit.privateMode());
+        events.publishEvent(new WalletChanged(owner));
     }
 
     @PutMapping("/accounts/{id}/card")
@@ -69,7 +94,8 @@ class WalletController {
             throw new ResponseStatusException(NOT_FOUND, "account_not_found");
         }
         cards.setFrozen(id, status.frozen());
-        events.publishEvent(new WalletChanged(UUID.fromString(principal.getName())));
+        events.publishEvent(new WalletChanged(UUID.fromString(principal.getName()),
+                status.frozen() ? "Карта заморожена" : "Карта разморожена"));
     }
 
     @PutMapping("/accounts/{id}/limit")
@@ -79,12 +105,14 @@ class WalletController {
         var owner = UUID.fromString(principal.getName());
         if (!accounts.owns(owner, id)) throw new ResponseStatusException(NOT_FOUND, "account_not_found");
         cards.limit(id, request.amount().equals("NONE") ? null : new BigDecimal(request.amount()));
-        events.publishEvent(new WalletChanged(owner));
+        events.publishEvent(new WalletChanged(owner, "Лимит покупок изменён"));
     }
 
     record DailyLimit(@NotNull @Pattern(regexp = "NONE|[0-9]{1,9}([.][0-9]{1,2})?") String amount) {}
     record CardStatus(@NotNull Boolean frozen) {}
-    record Details(Account account, Card card, String balance, List<Operation> operations, String spentToday) {}
+    record Details(Account account, Card card, String balance, List<Operation> operations, String spentToday,
+                   List<Expenses.Daily> expenses) {}
     record Wallet(boolean demo, Customer customer, List<Details> accounts, Map<String, Integer> rates,
-                  String rewards, List<Plan> plans) {}
+                  String rewards, List<Plan> plans, List<Templates.Saved> templates,
+                  List<Inbox.Notice> notices, Devices.Status push) {}
 }

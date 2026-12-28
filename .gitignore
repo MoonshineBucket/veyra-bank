@@ -3,6 +3,9 @@ target/
 .env
 .env.*
 !.env.example
+*.jwk
+google-services.json
+GoogleService-Info.plist
 
 # IDEs
 .idea/

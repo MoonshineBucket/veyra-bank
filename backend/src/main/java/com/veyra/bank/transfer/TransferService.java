@@ -38,12 +38,30 @@ class TransferService {
     private final Cards cards;
     private final ApplicationEventPublisher events;
 
-    @Transactional
-    public UUID submit(UUID owner, UUID key, Request request) {
+    BigDecimal validateTemplate(UUID owner, Request request) {
+        if (request.kind() == Kind.TOP_UP || request.kind() == Kind.PURCHASE)
+            throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
+        var amount = amount(request);
+        var mine = accounts.forOwner(owner);
+        var account = find(mine, request.accountId());
+        posting(owner, UUID.randomUUID(), request, amount, account, mine);
+        if (request.kind() == Kind.EXCHANGE && Exchange.convert(amount, account.currency(),
+                find(mine, request.destinationId()).currency()).signum() == 0)
+            throw new ResponseStatusException(BAD_REQUEST, "exchange_too_small");
+        return amount;
+    }
+
+    private BigDecimal amount(Request request) {
         var amount = new BigDecimal(request.amount()).setScale(2);
         if (amount.signum() <= 0 || amount.compareTo(new BigDecimal("1000000.00")) > 0) {
             throw new ResponseStatusException(BAD_REQUEST, "invalid_amount");
         }
+        return amount;
+    }
+
+    @Transactional
+    public UUID submit(UUID owner, UUID key, Request request) {
+        var amount = amount(request);
         customers.lockForRequest(owner);
         var mine = accounts.forOwner(owner);
         var account = find(mine, request.accountId());
@@ -71,9 +89,11 @@ class TransferService {
                     .movePointLeft(2).setScale(2, RoundingMode.DOWN) : BigDecimal.ZERO;
             bookings.book(owner, key, posting, purchase, bonus);
         }
-        events.publishEvent(new WalletChanged(owner));
+        events.publishEvent(new WalletChanged(owner, posting.description(),
+                request.kind() == Kind.TOP_UP ? amount : amount.negate(), account.currency()));
         if (request.kind() == Kind.USER) accounts.owner(posting.destinationId())
-                .ifPresent(recipient -> events.publishEvent(new WalletChanged(recipient)));
+                .ifPresent(recipient -> events.publishEvent(
+                        new WalletChanged(recipient, "Входящий перевод", amount, account.currency())));
         return id;
     }
 

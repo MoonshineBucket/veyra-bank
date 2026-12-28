@@ -8,9 +8,13 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: demo
+      VEYRA_PUSH_KEYFILE: /var/lib/veyra/webpush.jwk
+      VEYRA_PUSH_CONTACT: ${VEYRA_PUSH_CONTACT:-mailto:demo@example.com}
+      EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN:-}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/veyra_demo
     volumes:
-      - ./backend/target/veyra-bank-0.3.0-SNAPSHOT.jar:/app/veyra.jar:ro
+      - push-data:/var/lib/veyra
+      - ./backend/target/veyra-bank-0.4.0-SNAPSHOT.jar:/app/veyra.jar:ro
     command: ["java", "-jar", "/app/veyra.jar"]
     ports:
       - "127.0.0.1:8090:8090"
@@ -34,3 +38,4 @@ services:
 
 volumes:
   demo-data:
+  push-data:

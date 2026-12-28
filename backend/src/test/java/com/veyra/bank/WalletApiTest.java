@@ -297,4 +297,152 @@ class WalletApiTest {
             assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo(matured ? "80779.50" : "80419.50");
         }
     }
+
+    private ResultActions update(String auth, String path, String data) throws Exception {
+        return mvc.perform(put("/api/v1/" + path).header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content(data));
+    }
+
+    @Test
+    void personalPreferencesFollowTheCustomerAndDoNotChangeTheLogin() throws Exception {
+        var auth = session("register", "custom_user");
+        update(auth, "profile", """
+                {"displayName":"  Арина  ","avatar":"LAGOON","privateMode":true}
+                """).andExpect(status().isNoContent());
+        update(auth, "profile", """
+                {"displayName":"  ","avatar":"IRIS","privateMode":false}
+                """).andExpect(status().isBadRequest());
+        var profile = wallet(session("login", "custom_user")).path("customer");
+        assertThat(profile.path("displayName").asString()).isEqualTo("Арина");
+        assertThat(profile.path("privateMode").asBoolean()).isTrue();
+        assertThat(profile.path("avatar").asString()).isEqualTo("LAGOON");
+    }
+
+    @Test
+    void templatesArePrivateAndNeverMoveMoney() throws Exception {
+        var auth = session("demo", null);
+        var other = session("demo", null);
+        var path = "templates/" + UUID.randomUUID();
+        var draft = """
+                {"title":"Отпуск","order":%s}
+                """.formatted(own(accounts(auth), "123.45"));
+        update(auth, path, draft).andExpect(status().isNoContent());
+        update(auth, path, draft).andExpect(status().isNoContent());
+        update(other, path, draft).andExpect(status().isNotFound());
+        update(other, path, """
+                {"title":"Подмена","order":%s}
+                """.formatted(own(accounts(other), "20.00"))).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/" + path).header("Authorization", other)).andExpect(status().isNotFound());
+        var after = wallet(auth);
+        assertThat(after.path("templates").size()).isEqualTo(1);
+        assertThat(after.at("/templates/0/amount").asString()).isEqualTo("123.45");
+        assertThat(after.at("/accounts/0/balance").asString()).isEqualTo("80419.50");
+        assertThat(after.path("notices").size()).isZero();
+        assertThat(wallet(other).path("templates").size()).isZero();
+        mvc.perform(delete("/api/v1/" + path).header("Authorization", auth)).andExpect(status().isNoContent());
+        assertThat(wallet(auth).path("templates").size()).isZero();
+    }
+
+    @Test
+    void noticesAreTransactionalPrivateAndMarkedById() throws Exception {
+        var auth = session("register", "notice_from");
+        var recipient = session("register", "notice_to");
+        var request = """
+                {"kind":"USER","accountId":"%s","username":"notice_to","amount":"15.30"}
+                """.formatted(id(accounts(auth), 0));
+        transfer(auth, UUID.randomUUID(), request.replace("15.30", "999999")).andExpect(status().isConflict());
+        var key = UUID.randomUUID();
+        body(transfer(auth, key, request));
+        body(transfer(auth, key, request));
+        var sent = wallet(auth).path("notices");
+        assertThat(sent.size()).isOne();
+        assertThat(sent.at("/0/amount").asString()).isEqualTo("-15.30");
+        var received = wallet(recipient).path("notices");
+        assertThat(received.size()).isOne();
+        assertThat(received.at("/0/amount").asString()).isEqualTo("15.30");
+        var mark = """
+                {"ids":["%s"]}
+                """.formatted(received.at("/0/id").asString());
+        update(auth, "notifications/read", mark).andExpect(status().isNoContent());
+        assertThat(wallet(recipient).at("/notices/0/seen").asBoolean()).isFalse();
+        update(recipient, "notifications/read", mark).andExpect(status().isNoContent());
+        assertThat(wallet(recipient).at("/notices/0/seen").asBoolean()).isTrue();
+    }
+
+    @Test
+    void pushDevicesRequireOptInAndExpireWithTheSession() throws Exception {
+        var auth = session("register", "device_owner");
+        var second = session("login", "device_owner");
+        var device = "notifications/device";
+        assertThat(wallet(auth).at("/push/enabled").asBoolean()).isFalse();
+        for (String invalid : List.of("https://example.org", "https://fcm.googleapis.com.example.org/fcm/send/a",
+                "https://web.push.apple.com@localhost/test", "http://web.push.apple.com/test")) {
+            update(auth, device, "{\"endpoint\":\"" + invalid + "\"}").andExpect(status().isBadRequest());
+        }
+        var registration = """
+                {"endpoint":"ExpoPushToken[test-device-only]"}
+                """;
+        update(auth, device, registration).andExpect(status().isNoContent());
+        assertThat(wallet(auth).at("/push/enabled").asBoolean()).isTrue();
+        assertThat(wallet(second).at("/push/enabled").asBoolean()).isFalse();
+        update(second, device, registration).andExpect(status().isNoContent());
+        assertThat(wallet(auth).at("/push/enabled").asBoolean()).isFalse();
+        mvc.perform(post("/api/v1/auth/logout").header("Authorization", second)).andExpect(status().isNoContent());
+        assertThat(jdbc.sql("select count(*) from push_device").query(Integer.class).single()).isZero();
+    }
+
+    @Test
+    void expenseBreakdownIncludesOlderPurchasesButExcludesInternalTransfers() throws Exception {
+        var auth = session("demo", null);
+        var accounts = accounts(auth);
+        var account = id(accounts, 0);
+        body(transfer(auth, UUID.randomUUID(), own(accounts, "500.00")));
+        var purchase = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"3.25"}
+                """.formatted(account);
+        for (int i = 0; i < 21; i++) body(transfer(auth, UUID.randomUUID(), purchase));
+        var after = accounts(auth).get(0);
+        assertThat(after.path("operations").size()).isEqualTo(20);
+        var rows = after.path("expenses");
+        assertThat(rows.size()).isEqualTo(5);
+        var sum = java.math.BigDecimal.ZERO;
+        for (var row : rows) sum = sum.add(new java.math.BigDecimal(row.path("amount").asString()));
+        assertThat(sum).isEqualByComparingTo("4648.75");
+        assertThat(accounts(auth).get(1).path("expenses").size()).isZero();
+    }
+
+    @Test
+    void userTemplateValidatesTheRecipientWithoutSendingTheTransfer() throws Exception {
+        var sender = session("register", "template_sender");
+        var receiver = session("register", "template_recipient");
+        var path = "templates/" + UUID.randomUUID();
+        var draft = """
+                {"title":"Обед","order":{"kind":"USER","accountId":"%s",
+                "amount":"150.30","username":"Template_Recipient"}}
+                """.formatted(id(accounts(sender), 0));
+        update(sender, path, draft.replace("Template_Recipient", "missing_receiver"))
+                .andExpect(status().isNotFound());
+        update(sender, path, draft).andExpect(status().isNoContent());
+        update(sender, "templates/" + UUID.randomUUID(), draft)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("duplicate_template"));
+        assertThat(wallet(sender).at("/templates/0/username").asString()).isEqualTo("template_recipient");
+        assertThat(wallet(receiver).path("notices").size()).isZero();
+        assertThat(accounts(receiver).at("/0/balance").asString()).isEqualTo("80419.50");
+    }
+
+    @Test
+    void expenseWindowIncludesDay59ButNotDay60() throws Exception {
+        var auth = session("demo", null);
+        var account = id(accounts(auth), 2);
+        jdbc.sql("""
+                insert into ledger_transfer(id, source_id, destination_id, currency, amount, description, booked_at)
+                select gen_random_uuid(), ?, '00000000-0000-0000-0000-000000000006', 'USD', 2.50, 'Покупка по карте',
+                       date_trunc('day',now(),'UTC') - days * interval '24 hours'
+                from (values (59),(60)) sample(days)
+                """).param(UUID.fromString(account)).update();
+        var rows = accounts(auth).at("/2/expenses");
+        assertThat(rows.size()).isOne();
+        assertThat(rows.at("/0/age").asInt()).isEqualTo(59);
+        assertThat(rows.at("/0/amount").asString()).isEqualTo("2.50");
+    }
 }

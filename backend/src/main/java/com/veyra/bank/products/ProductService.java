@@ -62,7 +62,14 @@ class ProductService {
         };
         jdbc.sql("insert into product_request (customer_id, request_key, payload, result_id) values (?, ?, cast(? as jsonb), ?)")
                 .params(owner, key, payload, result).update();
-        events.publishEvent(new WalletChanged(owner));
+        events.publishEvent(new WalletChanged(owner, switch (command.action()) {
+            case ISSUE -> "Выпущена виртуальная карта";
+            case GOAL -> "Создана цель";
+            case DEPOSIT -> "Открыт вклад";
+            case SAVE -> "Цель пополнена";
+            case CLOSE -> "Сбережения возвращены на счёт";
+            case REDEEM -> "Кешбэк зачислен на счёт";
+        }));
         return result;
     }
 
