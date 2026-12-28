@@ -19,6 +19,9 @@ flowchart LR
     products --> account
     products --> card
     products --> ledger
+    demo --> transfer
+    demo --> notifications[notifications · центр уведомлений и push]
+    notifications --> live
     demo --> live[live · уведомления WebSocket]
     transfer --> live
     products --> live
@@ -44,15 +47,45 @@ erDiagram
     CUSTOMER ||--o{ SAVINGS_PLAN : manages
     BANK_ACCOUNT ||--o| SAVINGS_PLAN : reserves
     CUSTOMER ||--o{ PRODUCT_REQUEST : submits
+    CUSTOMER ||--o{ TRANSFER_TEMPLATE : saves
+    CUSTOMER ||--o{ WALLET_NOTICE : receives
+    LOGIN_SESSION ||--o| PUSH_DEVICE : subscribes
+    TRANSFER_TEMPLATE {
+        uuid id PK
+        uuid owner_id FK
+        varchar title
+        varchar kind
+        uuid account_id FK
+        uuid destination_id FK
+        varchar username FK
+        numeric amount
+        timestamptz created_at
+    }
+    WALLET_NOTICE {
+        uuid id PK
+        uuid owner_id FK
+        varchar title
+        numeric amount
+        varchar currency
+        timestamptz created_at
+        boolean seen
+    }
+    PUSH_DEVICE {
+        uuid session_id PK,FK
+        varchar endpoint UK
+    }
     CUSTOMER {
         uuid id PK
         varchar username UK
         text password_hash
         varchar display_name
+        varchar avatar
+        boolean private_mode
         timestamptz created_at
     }
     LOGIN_SESSION {
         bytea token_hash PK
+        uuid session_id UK
         uuid customer_id FK
         timestamptz expires_at
     }
@@ -126,7 +159,13 @@ erDiagram
 | `POST /auth/register` | Публичный | Новый профиль по полям `username`, `password` и токен |
 | `POST /auth/login` | Публичный | Вход по тому же формату |
 | `POST /auth/logout` | Сессия | Отзыв текущего токена, ответ 204 |
-| `GET /wallet` | Сессия | Профиль, счета, карты, суммы, история, потраченная за день сумма, курсы, бонусы и активные цели и вклады |
+| `GET /wallet` | Сессия | Профиль, счета, карты, суммы, история, потраченная за день сумма, курсы, бонусы, цели и вклады, шаблоны, уведомления, настройки и агрегаты расходов |
+| `PUT /profile` | Сессия | Поля `displayName` от 1 до 32 символов, `avatar` из четырёх вариантов дизайна и `privateMode` |
+| `PUT /templates/{id}` | Владелец | Создание и редактирование шаблона по UUID |
+| `DELETE /templates/{id}` | Владелец | Удаление шаблона |
+| `PUT /notifications/read` | Владелец | Отметка о прочтении по массиву `ids` из 1–50 UUID |
+| `PUT /notifications/device` | Сессия | Поле `endpoint` с URL браузерной подписки или Expo Push Token |
+| `DELETE /notifications/device` | Сессия | Отключение push для действующей сессии |
 | `PUT /accounts/{accountId}/card` | Владелец | Установка `{"frozen": true}` или `{"frozen": false}` |
 | `PUT /accounts/{accountId}/limit` | Владелец | Лимит для покупок в валюте карты, например `{"amount":"250.00"}`. Ноль запрещает покупки, `"NONE"` снимает лимит |
 | `POST /products` | Владелец | Команда с отдельным ключом `Idempotency-Key` в формате UUID |
@@ -159,6 +198,30 @@ curl -fsS -H "Authorization: Bearer $token" -H "Idempotency-Key: $key" \
 
 Успешный ответ содержит `id` операции. Среди ошибок встречаются `400 invalid_amount`, `403 login_required`, `404 recipient_not_found`, `409 insufficient_funds`, `409 limit_exceeded` и `409 card_frozen`. При истечении сессии сервер отвечает 401.
 
+### Шаблоны переводов
+
+У одного профиля может быть до 20 шаблонов. Название должно быть уникальным без учёта регистра. Клиент генерирует постоянный UUID для `PUT /templates/{id}` и передаёт название и параметры будущего перевода.
+
+```json
+{
+  "title": "На отпуск",
+  "order": {
+    "kind": "OWN",
+    "accountId": "11111111-1111-4111-8111-111111111111",
+    "destinationId": "22222222-2222-4222-8222-222222222222",
+    "amount": "500.00"
+  }
+}
+```
+
+Вместо демонстрационных UUID нужны ID счетов из `GET /wallet`. Допустимы `OWN`, `USER` и `EXCHANGE`. Сервис проверяет владельца, валюты и адресата. Сохранение не создаёт проводку и не требует наличия суммы на счёте. При выборе шаблона интерфейс восстанавливает счёт списания и получателя. Клиент может изменить сумму. Для исполнения после подтверждения создаётся новый ключ идемпотентности и выполняется обычный `POST /transfers`.
+
+### Аналитика
+
+[Expenses](../backend/src/main/java/com/veyra/bank/ledger/Expenses.java) группирует списания по счёту, дню UTC и категории. Учитываются покупки у демомагазинов и исходящие переводы другим клиентам. Внутренние переводы, обмен и сбережения исключены. Для каждого счёта поле `expenses` содержит данные за сегодня и предыдущие 59 суток. Каждая строка содержит число дней до сегодняшнего дня `age`, категорию, сумму и количество операций. Пустые дни клиент заполняет нулями.
+
+Общий TypeScript-клиент складывает суммы в минимальных единицах валюты. Для периода длиной N дней он сравнивает дни 0…N−1 с днями N…2N−1. Среднее считается по всем дням периода. Если в предыдущем периоде расходов не было, процент изменения не показывается.
+
 ### Карты, сбережения и бонусы
 
 `POST /products` возвращает `{"id":"..."}`. При повторном запросе отправьте исходные тело и ключ. В таблице `product_request` для каждой пары клиента и ключа сохраняются команда и результат. В пределах этого маршрута повтор того же запроса возвращает прежний результат, а изменение команды с тем же ключом приводит к `409 key_reused`.
@@ -179,6 +242,14 @@ curl -fsS -H "Authorization: Bearer $token" -H "Idempotency-Key: $key" \
 1. Авторизованный клиент запрашивает билет и открывает `/wallet-live?ticket=...` по WS или WSS на том же сервере. Билет действует 20 секунд и погашается при подключении.
 2. После фиксации транзакции Spring отправляет сообщение `wallet.changed` подписчикам затронутых профилей. Для перевода по логину это отправитель и получатель. Кадр содержит только имя события.
 3. Клиент перечитывает `GET /wallet` с действующей сессией. При переподключении он запрашивает новый билет и снова загружает данные. Пока сокет недоступен, активный обзор проверяет данные каждые пять секунд. Билеты и подписки хранятся в памяти одного экземпляра API.
+
+### Уведомления и доставка
+
+[Миграция V5](../backend/src/main/resources/db/migration/V5__personal_wallet.sql) добавляет профилю настройки и создаёт таблицы шаблонов, уведомлений и подписок. Обработчик `Inbox` записывает сообщение из события `WalletChanged` в транзакции самой операции. Если транзакция откатится, сообщение также исчезнет. При повторном запросе с тем же ключом событие не публикуется. Внутренние изменения настроек, шаблонов и статуса прочтения лишь обновляют обзор.
+
+После фиксации транзакции [PushDelivery](../backend/src/main/java/com/veyra/bank/notifications/PushDelivery.java) в отдельном виртуальном потоке запрашивает активные подписки. Подписка привязана к идентификатору одной сессии и удаляется каскадно при выходе. При повторной регистрации устройства доставка переключается на новую сессию. Просроченные сессии исключаются из выборки. Клиенты видят статус `push.enabled` и открытый ключ `push.publicKey`. Адреса подписок в ответ не входят.
+
+Браузерный канал отправляет пустой Web Push с авторизацией VAPID. [Service worker](../web/public/notifications.js) показывает общее сообщение. Мобильный канал передаёт Expo общий текст и маршрут `inbox`. Отправитель использует фиксированный адрес Expo и ограниченный список HTTPS-адресов Web Push, перенаправления отключены. Недействительные подписки с ответами 404, 410 или DeviceNotRegistered удаляются. Ошибка доставки не меняет результат банковской операции. Очереди повторных доставок и фоновой обработки квитанций Expo в демо нет. [Настройка устройств](../README.md#системные-уведомления).
 
 ## Границы демо
 
