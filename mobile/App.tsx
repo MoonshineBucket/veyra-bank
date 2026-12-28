@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  PanResponder,
   AppState,
   KeyboardAvoidingView,
   Modal,
@@ -18,9 +20,16 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { LinearGradient } from 'expo-linear-gradient'
 import * as SecureStore from 'expo-secure-store'
+import { Products, tones, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
 import {
+  adjacent,
+  swipeStep,
   ApiError,
+  symbols,
+  estimate,
+  destinationsFor,
+  watchWallet,
   client,
   message,
   money,
@@ -36,7 +45,7 @@ const base =
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
-type Screen = 'login' | 'register' | 'profile' | 'cards' | Kind
+type Screen = 'login' | 'register' | 'profile' | Section | Kind
 
 function Button({
   label,
@@ -76,12 +85,55 @@ export default function App() {
   const [username, setUsername] = useState('')
   const [pending, confirm] = useState<{ order: Order; id: string }>()
   const generation = useRef(0)
+  const offset = useRef(new Animated.Value(0)).current
+  const cardWidth = useRef(320)
+  const count = wallet?.accounts.length || 1
+  const responder = React.useMemo(() => {
+    const reset = () =>
+      Animated.spring(offset, { toValue: 0, useNativeDriver: true, overshootClamping: true }).start()
+    // PanResponder zeroes dx on capture. Keep the initial touch so quick flicks count in full.
+    let origin: { x: number; y: number } | undefined
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: ({ nativeEvent: e }) => {
+        origin = e.touches.length === 1 ? { x: e.pageX, y: e.pageY } : undefined
+        return false
+      },
+      onMoveShouldSetPanResponderCapture: (_, g) =>
+        !!origin &&
+        g.numberActiveTouches === 1 &&
+        Math.abs(g.dx) > 10 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+      onPanResponderGrant: () => offset.stopAnimation(),
+      onPanResponderStart: (_, g) => {
+        if (g.numberActiveTouches > 1) origin = undefined
+      },
+      onPanResponderMove: ({ nativeEvent: e }) => {
+        if (origin) offset.setValue(Math.max(-85, Math.min(85, (e.pageX - origin.x) * 0.56)))
+      },
+      onPanResponderTerminate: reset,
+      onPanResponderRelease: ({ nativeEvent: e }) => {
+        const step = origin ? swipeStep(e.pageX - origin.x, e.pageY - origin.y, cardWidth.current) : 0
+        origin = undefined
+        if (step) {
+          select((i) => adjacent(i, step, count))
+          offset.setValue(step * 48)
+        }
+        reset()
+      },
+    })
+  }, [count, offset])
   const account = wallet?.accounts[index]
-  const other = wallet?.accounts[1 - index]
+  const currency = account?.account.currency ?? 'RUB'
+  const [targetId, setTarget] = useState('')
+  const destinations =
+    wallet && account ? destinationsFor(wallet.accounts, account, page === 'EXCHANGE') : []
+  const other = destinations.find((d) => d.account.id === targetId) ?? destinations[0]
+  const fx = (page === 'OWN' || page === 'EXCHANGE') && other && other.account.currency !== currency
   const bank = client(base, token)
 
   function open(next?: Screen) {
     setPage(next)
+    setTarget('')
     warn('')
     setPassword('')
     setAmount('')
@@ -108,6 +160,7 @@ export default function App() {
       if (id === generation.current) {
         show(updated)
         warn('')
+        return updated
       }
     } catch (e) {
       if (id !== generation.current) return
@@ -133,10 +186,17 @@ export default function App() {
   }, [])
   useEffect(() => {
     if (!token || busy || page) return
-    const timer = setInterval(() => {
+    function update() {
       if (AppState.currentState === 'active') void refresh(token)
-    }, 5000)
-    return () => clearInterval(timer)
+    }
+    const stop = watchWallet(client(base, token), base.replace(/\/api\/v1\/?$/, ''), update)
+    const foreground = AppState.addEventListener('change', update)
+    const timer = setInterval(update, 60000)
+    return () => {
+      stop()
+      foreground.remove()
+      clearInterval(timer)
+    }
   }, [token, busy, page])
 
   async function authenticate(mode: Mode) {
@@ -166,12 +226,19 @@ export default function App() {
   async function send(kind: Kind) {
     if (!account || !other) return
     if (!pending) {
-      confirm({ order: prepare(kind, account, other, amount, username), id: randomUUID() })
+      if (fx && wallet) estimate(amount, currency, other.account.currency, wallet.rates)
+      confirm({
+        order: prepare(fx ? 'EXCHANGE' : kind, account, other, amount, username),
+        id: randomUUID(),
+      })
       return
     }
     await bank.transfer(pending.order, pending.id)
     open()
-    Alert.alert('Готово', titles[kind] + ' · ' + money(pending.order.amount))
+    Alert.alert(
+      'Готово',
+      titles[pending.order.kind] + ' · ' + money(pending.order.amount, false, currency),
+    )
     await refresh()
   }
   const alert = error ? (
@@ -236,29 +303,43 @@ export default function App() {
           <Button disabled={busy} label="Выйти" onPress={() => perform(logout)} />
         </>
       )
-    if (screen === 'cards')
+    if (screen === 'cards' || screen === 'savings' || screen === 'rewards')
       return (
-        <>
-          <Text style={s.title}>Карта •••• {account.card.lastFour}</Text>
-          <Text style={s.secondary}>
-            Заморозка отключает оплату покупок. Переводы со счёта остаются доступны.
-          </Text>
-          <Button
-            disabled={busy}
-            main
-            label={account.card.frozen ? 'Разморозить карту' : 'Заморозить карту'}
-            onPress={() =>
-              perform(async () => {
-                await bank.freeze(account.account.id, !account.card.frozen)
-                open()
-                await refresh()
-              })
-            }
-          />
-        </>
+        <Products
+          busy={busy}
+          wait={wait}
+          section={screen}
+          bank={bank}
+          account={account}
+          wallet={wallet}
+          hidden={hidden}
+          done={async (id) => {
+            const updated = await refresh()
+            if (id && updated)
+              select(
+                Math.max(
+                  0,
+                  updated.accounts.findIndex((d) => d.account.id === id),
+                ),
+              )
+            open()
+          }}
+        />
       )
+    let preview = ''
+    if (fx && amount) {
+      try {
+        preview = money(
+          estimate(amount, currency, other.account.currency, wallet.rates),
+          false,
+          other.account.currency,
+        )
+      } catch {
+        /* Validation is shown on submit. */
+      }
+    }
     const target =
-      screen === 'OWN'
+      screen === 'OWN' || screen === 'EXCHANGE'
         ? other.account.name
         : screen === 'USER'
           ? '@' + username
@@ -267,8 +348,8 @@ export default function App() {
             : account.account.name
     return (
       <>
-        <Text style={s.title}>{titles[screen]}</Text>
-        {!pending && (screen === 'OWN' || screen === 'USER') && (
+        <Text style={s.title}>{titles[fx ? 'EXCHANGE' : screen]}</Text>
+        {!pending && currency === 'RUB' && (screen === 'OWN' || screen === 'USER') && (
           <Button
             label={screen === 'OWN' ? titles.USER : titles.OWN}
             onPress={() => open(screen === 'OWN' ? 'USER' : 'OWN')}
@@ -281,8 +362,28 @@ export default function App() {
             <Text style={s.secondary}>
               {screen === 'TOP_UP' ? 'Демо-банк' : account.account.name} → {target}
             </Text>
+            {!pending && (screen === 'OWN' || screen === 'EXCHANGE') && (
+              <>
+                <Text style={s.bold}>Счёт зачисления</Text>
+                {destinations.map((d) => (
+                  <Pressable
+                    accessibilityRole="button"
+                    key={d.account.id}
+                    style={[s.button, d === other && s.primary]}
+                    onPress={() => {
+                      setTarget(d.account.id)
+                      warn('')
+                    }}
+                  >
+                    <Text style={s.bold}>
+                      {d.account.name} · {d.account.currency} {d === other ? '✓' : ''}
+                    </Text>
+                  </Pressable>
+                ))}
+              </>
+            )}
             {pending ? (
-              <Text style={s.title}>{money(pending.order.amount)}</Text>
+              <Text style={s.title}>{money(pending.order.amount, false, currency)}</Text>
             ) : (
               <>
                 {screen === 'USER' && (
@@ -298,12 +399,21 @@ export default function App() {
                 <TextInput
                   style={s.input}
                   keyboardType="decimal-pad"
-                  placeholder="Сумма, ₽"
+                  placeholder={'Сумма, ' + symbols[currency]}
                   placeholderTextColor="#a4a4b9"
                   value={amount}
                   maxLength={11}
                   onChangeText={setAmount}
                 />
+              </>
+            )}
+            {fx && (
+              <>
+                <Text style={s.secondary}>
+                  Учебный курс · 1 {currency} = {wallet.rates[currency]} ₽ · 1 {other.account.currency} ={' '}
+                  {wallet.rates[other.account.currency]} ₽
+                </Text>
+                {preview !== '' && <Text style={s.bold}>Зачисление · {preview}</Text>}
               </>
             )}
             <Button
@@ -352,7 +462,8 @@ export default function App() {
             <View style={s.landing}>
               <Text style={s.title}>Демонстрационный банк</Text>
               <Text style={s.secondary}>
-                Два счёта, виртуальные карты и история операций. Все средства тестовые.
+                Счета в рублях, долларах и евро, виртуальные карты и история операций. Все средства
+                тестовые.
               </Text>
               {token && <Button label="Обновить" onPress={() => refresh()} />}
               <Button
@@ -366,34 +477,75 @@ export default function App() {
           ) : (
             <>
               <View style={s.row}>
+                <Pressable
+                  hitSlop={10}
+                  accessibilityLabel="Предыдущая карта"
+                  accessibilityRole="button"
+                  onPress={() => select((i) => adjacent(i, -1, count))}
+                >
+                  <Text style={s.title}>‹</Text>
+                </Pressable>
+                <Text
+                  accessibilityLiveRegion="polite"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  style={[s.bold, { flexShrink: 1 }]}
+                >
+                  {account.account.name} · {index + 1}/{count}
+                </Text>
+                <Pressable
+                  hitSlop={10}
+                  accessibilityLabel="Следующая карта"
+                  accessibilityRole="button"
+                  onPress={() => select((i) => adjacent(i, 1, count))}
+                >
+                  <Text style={s.title}>›</Text>
+                </Pressable>
+              </View>
+              <Animated.View
+                {...responder.panHandlers}
+                onLayout={(e) => {
+                  cardWidth.current = e.nativeEvent.layout.width
+                }}
+                style={{ transform: [{ translateX: offset }] }}
+              >
+                <LinearGradient
+                  colors={tones[account.card.design]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0.8 }}
+                  style={s.card}
+                >
+                  <View style={s.row}>
+                    <Text style={s.bold}>Veyra · {currency}</Text>
+                    <Pressable onPress={() => hide(!hidden)}>
+                      <Text style={s.bold}>{hidden ? 'Показать' : 'Скрыть'}</Text>
+                    </Pressable>
+                  </View>
+                  <Text style={s.amount} adjustsFontSizeToFit numberOfLines={1}>
+                    {hidden ? '•••• ' + symbols[currency] : money(account.balance, false, currency)}
+                  </Text>
+                  <View style={s.row}>
+                    <Text style={s.bold}>•••• {hidden ? '••••' : account.card.lastFour}</Text>
+                    <Pressable accessibilityRole="button" onPress={() => open('cards')}>
+                      <Text style={s.bold}>{account.card.frozen ? 'Заморожена' : 'Управление'} ›</Text>
+                    </Pressable>
+                  </View>
+                </LinearGradient>
+              </Animated.View>
+              <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
                 {wallet.accounts.map((d, i) => (
-                  <Pressable accessibilityRole="button" key={d.account.id} onPress={() => select(i)}>
-                    <Text style={[s.tab, i === index && s.link]}>{d.account.name}</Text>
+                  <Pressable
+                    key={d.account.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={'Выбрать ' + d.account.name}
+                    accessibilityState={{ selected: i === index }}
+                    onPress={() => select(i)}
+                    style={{ padding: 8 }}
+                  >
+                    <View style={[s.dot, i === index && s.primary]} />
                   </Pressable>
                 ))}
               </View>
-              <LinearGradient
-                colors={index ? ['#177f94', '#114166', '#28a3a9'] : ['#7c4fed', '#36207b', '#9663fd']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0.8 }}
-                style={s.card}
-              >
-                <View style={s.row}>
-                  <Text style={s.bold}>Veyra · DEBIT</Text>
-                  <Pressable onPress={() => hide(!hidden)}>
-                    <Text style={s.bold}>{hidden ? 'Показать' : 'Скрыть'}</Text>
-                  </Pressable>
-                </View>
-                <Text style={s.amount} adjustsFontSizeToFit numberOfLines={1}>
-                  {hidden ? '•••• ₽' : money(account.balance)}
-                </Text>
-                <View style={s.row}>
-                  <Text style={s.bold}>•••• {account.card.lastFour}</Text>
-                  <Pressable accessibilityRole="button" onPress={() => open('cards')}>
-                    <Text style={s.bold}>{account.card.frozen ? 'Заморожена' : 'Управление'} ›</Text>
-                  </Pressable>
-                </View>
-              </LinearGradient>
               <Button main label="Перевести" onPress={() => open('OWN')} />
               <View style={s.row}>
                 <View style={s.fill}>
@@ -403,7 +555,21 @@ export default function App() {
                   <Button label="Оплатить" onPress={() => open('PURCHASE')} />
                 </View>
               </View>
+              <View style={[s.row, { flexWrap: 'wrap' }]}>
+                <Pressable accessibilityRole="button" onPress={() => open('EXCHANGE')}>
+                  <Text style={s.tab}>Обмен валют</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={() => open('savings')}>
+                  <Text style={s.tab}>Сбережения</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={() => open('rewards')}>
+                  <Text style={s.tab}>Кешбэк</Text>
+                </Pressable>
+              </View>
               <Text style={s.heading}>Последние операции</Text>
+              {!account.operations.length && (
+                <Text style={s.secondary}>По этому счёту пока нет операций</Text>
+              )}
               {account.operations.map((op) => (
                 <Pressable
                   key={op.id}
@@ -411,7 +577,7 @@ export default function App() {
                   onPress={() =>
                     Alert.alert(
                       op.description,
-                      (hidden ? '••••' : money(op.amount, true)) +
+                      (hidden ? '••••' : money(op.amount, true, currency)) +
                         ' · ' +
                         new Date(op.bookedAt).toLocaleString('ru-RU') +
                         '\nДемо · ' +
@@ -424,7 +590,7 @@ export default function App() {
                     <Text style={s.secondary}>{new Date(op.bookedAt).toLocaleDateString('ru-RU')}</Text>
                   </View>
                   <Text style={[s.bold, !op.amount.startsWith('-') && s.positive]}>
-                    {hidden ? '••••' : money(op.amount, true)}
+                    {hidden ? '••••' : money(op.amount, true, currency)}
                   </Text>
                 </Pressable>
               ))}
@@ -467,9 +633,10 @@ const s = StyleSheet.create({
   bold: { fontSize: 15, fontWeight: '600', color: 'white' },
   link: { fontSize: 15, color: '#b89eff', fontWeight: '700' },
   secondary: { fontSize: 14, color: '#adaaBF', lineHeight: 21 },
-  tab: { fontSize: 14, fontWeight: '600', paddingVertical: 12, color: '#a5a4b1' },
+  dot: { width: 8, height: 8, backgroundColor: '#525262', borderRadius: 4 },
+  tab: { fontSize: 14, fontWeight: '600', paddingVertical: 12, color: '#b89eff' },
   amount: { fontSize: 37, color: 'white', fontWeight: '700', letterSpacing: -1.5 },
-  card: { padding: 22, height: 194, borderRadius: 22, justifyContent: 'space-between', marginBottom: 8 },
+  card: { padding: 22, height: 194, borderRadius: 22, justifyContent: 'space-between', marginBottom: 0 },
   operation: {
     flexDirection: 'row',
     alignItems: 'center',

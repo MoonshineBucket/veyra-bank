@@ -1,0 +1,383 @@
+import { useState, useRef } from 'react'
+import { Check, Plus, Snowflake, ArrowLeft, Target, Landmark } from 'lucide-react'
+import {
+  currencies,
+  designs,
+  palettes,
+  symbols,
+  positive,
+  money,
+  message,
+  type Design,
+  type Currency,
+  type Product,
+  type Details,
+  type Wallet,
+  type Plan,
+} from '@veyra/api-client'
+import { api } from './actions'
+
+type Base = { wallet: Wallet; hidden: boolean; done: (account?: string) => Promise<void> }
+
+function useOperation(done: Base['done']) {
+  const [busy, wait] = useState(false)
+  const [error, warn] = useState('')
+  const retry = useRef<{ key: string; body: string } | null>(null)
+  async function submit(make: () => Product) {
+    if (busy) return
+    wait(true)
+    warn('')
+    try {
+      const payload = make()
+      const body = JSON.stringify(payload)
+      if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() }
+      const result = await api.product(payload, retry.current.key)
+      retry.current = null
+      await done(payload.action === 'ISSUE' ? result.id : undefined)
+    } catch (e) {
+      warn(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return { busy, submit, alert: error ? <p role="alert">{error}</p> : null }
+}
+
+export function Issue({ done }: Base) {
+  const [design, pick] = useState<Design>('IRIS')
+  const [currency, denominate] = useState<Currency>('RUB')
+  const { busy, submit, alert } = useOperation(done)
+  return (
+    <>
+      <h2>Новая виртуальная карта</h2>
+      <p className="muted">У карты будет отдельный счёт с нулевым балансом. Выпуск бесплатный.</p>
+      <div className="tabs">
+        {currencies.map((c) => (
+          <button key={c} className={c === currency ? 'active' : ''} onClick={() => denominate(c)}>
+            {symbols[c]} · {c}
+          </button>
+        ))}
+      </div>
+      <div className="designs">
+        {palettes.map((d, i) => (
+          <button
+            key={d}
+            aria-pressed={d === design}
+            className={'design tone' + i}
+            onClick={() => pick(d)}
+          >
+            {designs[d]}
+            {d === design && <Check size={18} />}
+          </button>
+        ))}
+      </div>
+      {alert}
+      <button
+        className="full primary"
+        disabled={busy}
+        onClick={() => submit(() => ({ action: 'ISSUE', currency, design }))}
+      >
+        Выпустить карту
+      </button>
+    </>
+  )
+}
+
+export function ManageCard({
+  wallet,
+  current,
+  hidden,
+  select,
+  issue,
+  refresh,
+}: Base & {
+  current: Details
+  select: (i: number) => void
+  issue: () => void
+  refresh: () => Promise<unknown>
+}) {
+  const { card, account } = current
+  const [limit, edit] = useState(card.dailyLimit || '')
+  const [busy, wait] = useState(false)
+  const [error, warn] = useState('')
+  const [success, saved] = useState('')
+  async function change(freeze: boolean) {
+    wait(true)
+    warn('')
+    saved('')
+    try {
+      if (freeze) await api.freeze(account.id, !card.frozen)
+      else await api.limit(account.id, limit)
+      await refresh()
+      if (!freeze) saved(limit ? 'Лимит сохранён' : 'Лимит снят')
+    } catch (e) {
+      warn(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <>
+      <h2>Мои карты</h2>
+      <select
+        aria-label="Выберите карту"
+        className="pick"
+        value={account.id}
+        onChange={(e) => select(e.target.selectedIndex)}
+      >
+        {wallet.accounts.map((d) => (
+          <option key={d.account.id} value={d.account.id}>
+            •• {d.card.lastFour} · {d.account.name} · {d.account.currency}
+          </option>
+        ))}
+      </select>
+      <div className="field">
+        {designs[card.design]}
+        <b>{card.frozen ? 'Заморожена' : 'Активна'}</b>
+      </div>
+      <button disabled={busy} className="secondary full" onClick={() => change(true)}>
+        <Snowflake size={18} />
+        {card.frozen ? 'Разморозить карту' : 'Заморозить карту'}
+      </button>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          change(false)
+        }}
+      >
+        <label>
+          Дневной лимит покупок, {symbols[account.currency]}
+          <input
+            inputMode="decimal"
+            maxLength={12}
+            placeholder="Без лимита"
+            value={limit}
+            onChange={(e) => {
+              edit(e.target.value)
+              saved('')
+            }}
+          />
+        </label>
+        <small>
+          Сегодня · {hidden ? '••••' : money(current.spentToday, false, account.currency)}. Лимит
+          обновляется в 00:00 UTC. Для снятия лимита очистите поле.
+        </small>
+        {success && (
+          <p className="positive" role="status">
+            {success}
+          </p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <button className="primary full" disabled={busy}>
+          Сохранить лимит
+        </button>
+      </form>
+      <button className="quiet full" onClick={issue}>
+        <Plus size={18} />
+        Выпустить новую карту
+      </button>
+    </>
+  )
+}
+
+export function Rewards({ wallet, hidden, done }: Base) {
+  const { busy, submit, alert } = useOperation(done)
+  return (
+    <>
+      <h2>Кешбэк</h2>
+      <p className="muted">Бонусный баланс</p>
+      <div className="confirm-sum">{hidden ? '••••' : money(wallet.rewards)}</div>
+      <p className="muted">
+        За покупки по карте возвращается 1% в бонусных рублях. Валютные покупки пересчитываются по
+        учебному курсу. Один бонусный рубль равен одному деморублю.
+      </p>
+      {alert}
+      <button
+        disabled={busy || Number(wallet.rewards) === 0}
+        className="primary full"
+        onClick={() => submit(() => ({ action: 'REDEEM' }))}
+      >
+        Зачислить на основной счёт
+      </button>
+    </>
+  )
+}
+
+function PlanRow({ plan, hidden, onClick }: { plan: Plan; hidden: boolean; onClick: () => void }) {
+  return (
+    <button className="plan-row" onClick={onClick}>
+      {plan.maturity ? <Landmark /> : <Target />}
+      <span>
+        {plan.title}
+        <small>
+          {plan.maturity
+            ? plan.matured
+              ? 'Срок истёк'
+              : 'До ' + new Date(plan.maturity).toLocaleDateString('ru-RU')
+            : hidden
+              ? '••••'
+              : money(plan.balance) + ' из ' + money(plan.target)}
+        </small>
+        {!plan.maturity && <progress value={Number(plan.balance)} max={Number(plan.target)} />}
+      </span>
+      {plan.maturity && <b>{hidden ? '••••' : money(plan.balance)}</b>}
+    </button>
+  )
+}
+
+export function Savings({ wallet, done, hidden }: Base) {
+  const [step, view] = useState<'GOAL' | 'DEPOSIT' | 'LIST' | 'PLAN'>('LIST')
+  const [id, choose] = useState('')
+  const [title, name] = useState('')
+  const [value, edit] = useState('')
+  const [closing, close] = useState(false)
+  const { busy, submit, alert } = useOperation(done)
+  const plan = wallet.plans.find((p) => p.id === id)
+  const deposit = step === 'DEPOSIT'
+  const amount = (s: string) => (hidden ? '••••' : money(s))
+  if (step === 'LIST')
+    return (
+      <>
+        <h2>Сбережения</h2>
+        <p className="muted">
+          Пополнение и возврат средств через основной счёт · {amount(wallet.accounts[0].balance)}
+        </p>
+        {wallet.plans.map((p) => (
+          <PlanRow
+            key={p.id}
+            plan={p}
+            hidden={hidden}
+            onClick={() => {
+              view('PLAN')
+              choose(p.id)
+            }}
+          />
+        ))}
+        <button className="primary full" onClick={() => view('GOAL')}>
+          <Target size={19} />
+          Создать цель
+        </button>
+        <button className="secondary full" onClick={() => view('DEPOSIT')}>
+          <Landmark size={19} />
+          Открыть вклад
+        </button>
+      </>
+    )
+  return (
+    <>
+      <button
+        className="quiet back"
+        onClick={() => {
+          view('LIST')
+          choose('')
+          edit('')
+          close(false)
+        }}
+      >
+        <ArrowLeft size={17} /> Сбережения
+      </button>
+      {step === 'PLAN' ? (
+        plan ? (
+          <>
+            <h2>{plan.title}</h2>
+            <p className="muted">
+              {plan.maturity ? 'Вклад' : 'Накоплено'} · {amount(plan.balance)}
+            </p>
+            {plan.maturity ? (
+              <p className="muted">
+                Проценты {amount(plan.interest)} начисляются при закрытии с{' '}
+                {new Date(plan.maturity).toLocaleString('ru-RU')}. Досрочно возвращается только сумма
+                вклада.
+              </p>
+            ) : (
+              <>
+                <progress value={Number(plan.balance)} max={Number(plan.target)} />
+                <small>Цель · {amount(plan.target)}</small>
+              </>
+            )}
+            {!plan.maturity && !closing && Number(plan.balance) < Number(plan.target) && (
+              <>
+                <label>
+                  Взнос, ₽
+                  <input inputMode="decimal" value={value} onChange={(e) => edit(e.target.value)} />
+                </label>
+                <button
+                  disabled={busy}
+                  className="primary full"
+                  onClick={() => submit(() => ({ action: 'SAVE', planId: id, amount: positive(value) }))}
+                >
+                  Пополнить с основного счёта
+                </button>
+              </>
+            )}
+            {closing ? (
+              <>
+                <p className="muted">
+                  Средства вернутся на основной счёт.{' '}
+                  {plan.maturity && !plan.matured ? 'При закрытии сейчас проценты сгорят.' : ''}
+                </p>
+                <button
+                  className="primary full"
+                  disabled={busy}
+                  onClick={() => submit(() => ({ action: 'CLOSE', planId: id }))}
+                >
+                  Подтвердить закрытие
+                </button>
+              </>
+            ) : (
+              <button className="secondary full" disabled={busy} onClick={() => close(true)}>
+                Закрыть {plan.maturity ? 'вклад' : 'цель'}
+              </button>
+            )}
+          </>
+        ) : (
+          <p>План уже закрыт</p>
+        )
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            submit(() =>
+              deposit
+                ? { action: 'DEPOSIT', amount: positive(value) }
+                : { action: 'GOAL', title, amount: positive(value) },
+            )
+          }}
+        >
+          <h2>{deposit ? 'Вклад на 30 дней' : 'Новая цель'}</h2>
+          {deposit ? (
+            <p className="muted">
+              12% годовых · 30 дней. Деньги спишутся с основного счёта. При досрочном закрытии проценты
+              не начисляются.
+            </p>
+          ) : (
+            <label>
+              Название цели
+              <input
+                placeholder="Например, путешествие"
+                value={title}
+                onChange={(e) => name(e.target.value)}
+                maxLength={40}
+                required
+              />
+            </label>
+          )}
+          <label>
+            {deposit ? 'Сумма вклада' : 'Хочу накопить'}, ₽
+            <input
+              placeholder="0,00"
+              inputMode="decimal"
+              value={value}
+              onChange={(e) => edit(e.target.value)}
+              required
+            />
+          </label>
+          <button className="primary full" disabled={busy}>
+            {deposit ? 'Открыть вклад' : 'Создать цель'}
+          </button>
+        </form>
+      )}
+      {alert}
+    </>
+  )
+}

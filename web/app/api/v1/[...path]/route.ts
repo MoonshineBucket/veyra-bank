@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const backend = process.env.VEYRA_API_URL || 'http://127.0.0.1:8090'
 const cookie = 'veyra-session'
 const paths =
-  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers)|PUT accounts\/[\da-f-]{36}\/card)$/
+  /^(GET wallet|POST (auth\/(login|register|demo|logout)|transfers|products|live-ticket)|PUT accounts\/[\da-f-]{36}\/(card|limit))$/
 
 async function proxy(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join('/')

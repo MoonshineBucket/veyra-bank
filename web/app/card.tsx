@@ -1,5 +1,6 @@
 import { Snowflake } from 'lucide-react'
-import type { Details } from '@veyra/api-client'
+import { useEffect, useRef, useEffectEvent, type PointerEvent } from 'react'
+import { swipeStep, type Details } from '@veyra/api-client'
 
 export function Logo() {
   return (
@@ -62,14 +63,104 @@ export function BankCard({
   index,
   hidden,
   onOpen,
+  onMove,
 }: {
   details: Details
   index: number
   hidden: boolean
   onOpen: () => void
+  onMove: (step: number) => void
 }) {
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null)
+  const moved = useRef(false)
+  const card = useRef<HTMLButtonElement>(null)
+  const moveFromTrackpad = useEffectEvent(onMove)
+  useEffect(() => {
+    const element = card.current
+    if (!element) return
+    let last = -Infinity
+    let distance = 0
+    let switched = false
+    function wheel(event: WheelEvent) {
+      if (event.ctrlKey || !event.deltaX || Math.abs(event.deltaX) < Math.abs(event.deltaY) * 1.4) return
+      if (event.cancelable) event.preventDefault()
+      // Treat the inertia at the end of one trackpad gesture as part of the same swipe.
+      if (event.timeStamp - last > 180) {
+        switched = false
+        distance = 0
+      }
+      last = event.timeStamp
+      if (switched) return
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element!.offsetWidth : 1
+      distance -= event.deltaX * scale
+      const step = swipeStep(distance, 0, element!.offsetWidth)
+      if (step) {
+        switched = true
+        moveFromTrackpad(step)
+      }
+    }
+    element.addEventListener('wheel', wheel, { passive: false })
+    return () => element.removeEventListener('wheel', wheel)
+  }, [])
+
+  function start(e: PointerEvent<HTMLButtonElement>) {
+    if (!e.isPrimary || e.button !== 0) return
+    moved.current = false
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  function move(e: PointerEvent<HTMLButtonElement>) {
+    const p = drag.current
+    if (!p || p.id !== e.pointerId) return
+    const dx = e.clientX - p.x,
+      dy = e.clientY - p.y
+    if (Math.hypot(dx, dy) > 8) moved.current = true
+    if (!moved.current || Math.abs(dx) < Math.abs(dy) * 1.4) return
+    e.currentTarget.classList.add('dragging')
+    e.currentTarget.style.transform = 'translateX(' + Math.min(85, Math.max(-85, dx * 0.56)) + 'px)'
+  }
+  function finish(e: PointerEvent<HTMLButtonElement>) {
+    const p = drag.current
+    if (!p || p.id !== e.pointerId) return
+    drag.current = null
+    const el = e.currentTarget
+    el.classList.remove('dragging')
+    el.style.removeProperty('transform')
+    const step = e.type === 'pointerup' ? swipeStep(e.clientX - p.x, e.clientY - p.y, el.offsetWidth) : 0
+    if (step) {
+      moved.current = true
+      onMove(step)
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        el.animate(
+          [
+            { transform: 'translateX(' + step * 50 + 'px)', opacity: 0.5 },
+            { transform: 'translateX(0)', opacity: 1 },
+          ],
+          { duration: 195, easing: 'ease-out' },
+        )
+    }
+  }
+
   return (
-    <button aria-label="Управление картой" onClick={onOpen} className={'bankcard tone' + index}>
+    <button
+      ref={card}
+      aria-label="Управление картой"
+      onPointerDown={start}
+      onPointerMove={move}
+      onPointerUp={finish}
+      onPointerCancel={finish}
+      onLostPointerCapture={finish}
+      onClick={(e) => {
+        if (!moved.current || e.detail === 0) onOpen()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          onMove(e.key === 'ArrowLeft' ? -1 : 1)
+        }
+      }}
+      className={'bankcard tone' + index}
+    >
       <Silk />
       <span className="card-top">
         <Logo />
@@ -105,7 +196,7 @@ export function BankCard({
       <span className="card-number">
         •••• <b>{hidden ? '••••' : details.card.lastFour}</b>
       </span>
-      <span className="card-label">DEBIT</span>
+      <span className="card-label">{details.account.currency} · DEBIT</span>
       {details.card.frozen && (
         <span className="frost">
           <Snowflake />

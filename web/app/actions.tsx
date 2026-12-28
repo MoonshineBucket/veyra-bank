@@ -13,20 +13,30 @@ import {
   message,
   money,
   prepare,
-  titles,
+  destinationsFor,
   type Details,
   type Kind,
+  estimate,
+  symbols,
+  type Wallet,
   type Order,
   type Mode,
 } from '@veyra/api-client'
 
 export const api = client('/api/v1')
-const icons = { OWN: ArrowLeftRight, USER: UserRound, TOP_UP: ArrowDownLeft, PURCHASE: CreditCard }
+const icons = {
+  EXCHANGE: ArrowLeftRight,
+  OWN: ArrowLeftRight,
+  USER: UserRound,
+  TOP_UP: ArrowDownLeft,
+  PURCHASE: CreditCard,
+}
 
 export function ActionForm({
   initial,
   current,
-  other,
+  accounts,
+  rates,
   guest,
   hidden,
   onDone,
@@ -35,7 +45,8 @@ export function ActionForm({
 }: {
   initial: Kind
   current: Details
-  other: Details
+  accounts: Details[]
+  rates: Wallet['rates']
   guest: boolean
   hidden: boolean
   onDone: () => void
@@ -43,7 +54,23 @@ export function ActionForm({
   login: () => void
 }) {
   const [kind, pick] = useState<Kind>(initial)
+  const currency = current.account.currency
+  const currencySymbol = symbols[currency]
+  const [destinationId, target] = useState('')
+  const destinations = destinationsFor(accounts, current, initial === 'EXCHANGE')
+  const other = destinations.find((d) => d.account.id === destinationId) ?? destinations[0]
+  const fx = (kind === 'OWN' || kind === 'EXCHANGE') && other.account.currency !== currency
   const [value, setValue] = useState('')
+  let preview = ''
+  if (fx && value) {
+    try {
+      preview = money(
+        estimate(value, currency, other.account.currency, rates),
+        false,
+        other.account.currency,
+      )
+    } catch {}
+  }
   const [payee, setPayee] = useState('')
   const [error, setError] = useState('')
   const [order, setOrder] = useState<{ data: Order; key: string }>()
@@ -65,7 +92,9 @@ export function ActionForm({
     setError('')
     try {
       if (!order) {
-        setOrder({ data: prepare(kind, current, other, value, payee), key: crypto.randomUUID() })
+        if (fx) estimate(value, currency, other.account.currency, rates)
+        const requested = kind === 'OWN' || kind === 'EXCHANGE' ? (fx ? 'EXCHANGE' : 'OWN') : kind
+        setOrder({ data: prepare(requested, current, other, value, payee), key: crypto.randomUUID() })
         return
       }
       setBusy(true)
@@ -84,9 +113,17 @@ export function ActionForm({
         <i>
           <Check size={35} />
         </i>
-        <h2>{topup ? 'Счёт пополнен' : payment ? 'Покупка оплачена' : 'Перевод выполнен'}</h2>
+        <h2>
+          {topup
+            ? 'Счёт пополнен'
+            : payment
+              ? 'Покупка оплачена'
+              : fx
+                ? 'Валюта обменена'
+                : 'Перевод выполнен'}
+        </h2>
         <p>
-          {money(order.data.amount)} · {destination}
+          {money(order.data.amount, false, currency)} · {destination}
         </p>
         <button className="primary full" onClick={close}>
           Готово
@@ -98,11 +135,19 @@ export function ActionForm({
     <form onSubmit={submit}>
       <Icon className="title-icon" />
       <h2>
-        {order ? 'Подтверждение' : payment ? 'Оплатить покупку' : topup ? 'Пополнить счёт' : 'Перевести'}
+        {order
+          ? 'Подтверждение'
+          : payment
+            ? 'Оплатить покупку'
+            : topup
+              ? 'Пополнить счёт'
+              : fx
+                ? 'Обмен валют'
+                : 'Перевести'}
       </h2>
       {order ? (
         <>
-          <strong className="confirm-sum">{money(order.data.amount)}</strong>
+          <strong className="confirm-sum">{money(order.data.amount, false, currency)}</strong>
           <div className="field">
             {topup ? 'Источник' : 'Счёт списания'}
             <b>{topup ? 'Демо-банк' : current.account.name}</b>
@@ -111,13 +156,18 @@ export function ActionForm({
             Получатель<b>{destination}</b>
           </div>
           <div className="field">
-            Комиссия<b>0 ₽</b>
+            Комиссия<b>0 {currencySymbol}</b>
           </div>
+          {fx && (
+            <div className="field">
+              Зачисление<b>{preview}</b>
+            </div>
+          )}
           <p className="muted">Операция с виртуальными средствами</p>
         </>
       ) : (
         <>
-          {!payment && !topup && (
+          {!payment && !topup && currency === 'RUB' && initial !== 'EXCHANGE' && (
             <div className="tabs">
               <button
                 type="button"
@@ -150,7 +200,7 @@ export function ActionForm({
               <div className="field">
                 {topup ? 'Куда' : 'Откуда'}
                 <b>
-                  {current.account.name} · {hidden ? '••••' : money(current.balance)}
+                  {current.account.name} · {hidden ? '••••' : money(current.balance, false, currency)}
                 </b>
               </div>
               {kind === 'USER' ? (
@@ -165,14 +215,32 @@ export function ActionForm({
                   />
                 </label>
               ) : (
-                !topup && (
+                !topup &&
+                (payment ? (
                   <div className="field">
                     Куда<b>{destination}</b>
                   </div>
-                )
+                ) : (
+                  <label>
+                    Счёт зачисления
+                    <select
+                      value={other.account.id}
+                      onChange={(e) => {
+                        target(e.target.value)
+                        setError('')
+                      }}
+                    >
+                      {destinations.map((a) => (
+                        <option key={a.account.id} value={a.account.id}>
+                          {a.account.name} · {a.account.currency}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))
               )}
               <label>
-                Сумма, ₽
+                Сумма, {currencySymbol}
                 <input
                   inputMode="decimal"
                   placeholder="0,00"
@@ -183,12 +251,29 @@ export function ActionForm({
                 />
               </label>
               <div className="chips">
-                {[500, 1000, 5000].map((n) => (
+                {(currency === 'RUB' ? [500, 1000, 5000] : [10, 50, 100]).map((n) => (
                   <button type="button" key={n} onClick={() => setValue(String(n))}>
-                    {n.toLocaleString('ru-RU')} ₽
+                    {n.toLocaleString('ru-RU')} {currencySymbol}
                   </button>
                 ))}
               </div>
+              {fx && (
+                <>
+                  <p className="muted">
+                    Учебный курс · 1 {currency} ≈{' '}
+                    {(rates[currency] / rates[other.account.currency]).toLocaleString('ru-RU', {
+                      maximumFractionDigits: 6,
+                    })}{' '}
+                    {other.account.currency}
+                  </p>
+                  {preview && (
+                    <div className="field">
+                      К зачислению<b>{preview}</b>
+                    </div>
+                  )}
+                </>
+              )}
+              {payment && <p className="muted">Кешбэк 1% в бонусных рублях</p>}
               {topup && <p className="muted">Тестовое пополнение без списания реальных денег.</p>}
             </>
           )}

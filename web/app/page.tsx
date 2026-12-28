@@ -13,15 +13,39 @@ import {
   EyeOff,
   LogOut,
   Plus,
-  Snowflake,
+  Gift,
+  PiggyBank,
+  ArrowLeftRight,
   X,
 } from 'lucide-react'
-import { ApiError, message, money, type Kind, type Operation, type Wallet } from '@veyra/api-client'
+import { ManageCard, Issue, Rewards, Savings } from './products'
+import {
+  symbols,
+  palettes,
+  watchWallet,
+  adjacent,
+  ApiError,
+  message,
+  money,
+  type Kind,
+  type Operation,
+  type Wallet,
+} from '@veyra/api-client'
 import { ActionForm, Auth, api } from './actions'
 import { BankCard, Logo } from './card'
 import { category, date, List, Spending } from './operations'
 
-type Panel = 'profile' | 'auth' | 'accounts' | 'cards' | 'history' | 'receipt' | Kind
+type Panel =
+  | 'profile'
+  | 'auth'
+  | 'accounts'
+  | 'cards'
+  | 'history'
+  | 'receipt'
+  | 'issue'
+  | 'savings'
+  | 'rewards'
+  | Kind
 function Modal({ children, close, wide }: { children: ReactNode; close: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -67,7 +91,7 @@ function Dashboard() {
   const [panel, setPanel] = useState<Panel | null>(null)
   const [op, detail] = useState<Operation | null>(null)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+
   const {
     data: wallet,
     refetch,
@@ -77,8 +101,16 @@ function Dashboard() {
     queryKey: ['wallet'],
     queryFn: currentWallet,
     retry: false,
-    refetchInterval: (query) => (query.state.data ? 5000 : false),
+    refetchInterval: (query) => (query.state.data ? 60000 : false),
   })
+  const [busy, setBusy] = useState(false)
+  const owner = wallet?.customer.id
+  useEffect(() => {
+    if (!owner) return
+    return watchWallet(api, location.origin, () => {
+      void refetch()
+    })
+  }, [owner, refetch])
   function open(p: Panel | null) {
     setError('')
     setPanel(p)
@@ -114,10 +146,11 @@ function Dashboard() {
     )
 
   const { customer, accounts } = wallet
-  const current = accounts[index]
-  const other = accounts[1 - index]
+  const current = accounts[index] ?? accounts[0]
+  const currency = current.account.currency
+  const move = (step: number) => show((i) => adjacent(i, step, accounts.length))
   const guest = !customer.username
-  const [major, minor] = money(current.balance).split(',')
+  const [major, minor] = money(current.balance, false, currency).split(',')
   const select = (next: number) => {
     show(next)
     close()
@@ -143,7 +176,21 @@ function Dashboard() {
       setBusy(false)
     }
   }
-  const action = panel === 'OWN' || panel === 'USER' || panel === 'PURCHASE' || panel === 'TOP_UP'
+  const base = {
+    wallet,
+    hidden,
+    done: async (id?: string) => {
+      const result = await refetch()
+      if (id) show(Math.max(0, result.data?.accounts.findIndex((a) => a.account.id === id) ?? 0))
+      close()
+    },
+  }
+  const action =
+    panel === 'EXCHANGE' ||
+    panel === 'OWN' ||
+    panel === 'USER' ||
+    panel === 'PURCHASE' ||
+    panel === 'TOP_UP'
   const Icon = op ? category(op.description)[0] : ArrowDownLeft
   return (
     <>
@@ -189,10 +236,10 @@ function Dashboard() {
               {current.account.name}
               <ChevronDown size={20} />
             </button>
-            <div className="amount">
+            <div className="amount" aria-live="polite">
               <h1>
                 {hidden ? (
-                  '•••••• ₽'
+                  '•••••• ' + symbols[currency]
                 ) : (
                   <>
                     {major}
@@ -224,18 +271,25 @@ function Dashboard() {
             </div>
           </div>
           <div className="carousel">
-            <button className="arrow" aria-label="Предыдущая карта" onClick={() => show(1 - index)}>
+            <button className="arrow" aria-label="Предыдущая карта" onClick={() => move(-1)}>
               <ChevronLeft size={20} />
             </button>
-            <BankCard details={current} hidden={hidden} index={index} onOpen={() => open('cards')} />
-            <button className="arrow" aria-label="Следующая карта" onClick={() => show(1 - index)}>
+            <BankCard
+              onMove={move}
+              details={current}
+              hidden={hidden}
+              index={palettes.indexOf(current.card.design)}
+              onOpen={() => open('cards')}
+            />
+            <button className="arrow" aria-label="Следующая карта" onClick={() => move(1)}>
               <ChevronRight size={20} />
             </button>
             <div className="dots">
               {accounts.map((a, i) => (
                 <button
                   onClick={() => show(i)}
-                  aria-label={a.account.name}
+                  aria-label={'Выбрать ' + a.account.name}
+                  aria-pressed={i === index}
                   className={i === index ? 'active' : ''}
                   key={a.account.id}
                 />
@@ -243,6 +297,35 @@ function Dashboard() {
             </div>
           </div>
         </section>
+        <div className="shortcuts">
+          <button onClick={() => open('EXCHANGE')}>
+            <ArrowLeftRight />
+            <span>
+              Обмен валют
+              <small>
+                USD · {wallet.rates.USD} ₽ &nbsp; EUR · {wallet.rates.EUR} ₽
+              </small>
+            </span>
+            <ChevronRight />
+          </button>
+          <button onClick={() => open('savings')}>
+            <PiggyBank />
+            <span>
+              Сбережения
+              <small>
+                {wallet.plans.length ? 'Активных планов · ' + wallet.plans.length : 'Цели и вклады'}
+              </small>
+            </span>
+            <ChevronRight />
+          </button>
+          <button onClick={() => open('rewards')}>
+            <Gift />
+            <span>
+              Кешбэк<small>{hidden ? '••••' : money(wallet.rewards)} · 1% за покупки</small>
+            </span>
+            <ChevronRight />
+          </button>
+        </div>
         <div className="grid">
           <section className="panel recent">
             <div className="panel-head">
@@ -252,9 +335,9 @@ function Dashboard() {
                 <ChevronRight size={17} />
               </button>
             </div>
-            <List items={current.operations} hidden={hidden} onOpen={receipt} />
+            <List currency={currency} items={current.operations} hidden={hidden} onOpen={receipt} />
           </section>
-          <Spending items={current.operations} hidden={hidden} />
+          <Spending currency={currency} items={current.operations} hidden={hidden} />
         </div>
         <footer>Veyra Bank · Демонстрационный режим · Все средства виртуальные</footer>
       </main>
@@ -265,7 +348,8 @@ function Dashboard() {
               hidden={hidden}
               initial={panel}
               current={current}
-              other={other}
+              accounts={accounts}
+              rates={wallet.rates}
               guest={guest}
               onDone={refresh}
               close={close}
@@ -276,7 +360,13 @@ function Dashboard() {
             <>
               <h2>История операций</h2>
               <p className="muted">{current.account.name} · до 20 последних операций</p>
-              <List history items={current.operations} hidden={hidden} onOpen={receipt} />
+              <List
+                currency={currency}
+                history
+                items={current.operations}
+                hidden={hidden}
+                onOpen={receipt}
+              />
             </>
           )}
           {panel === 'accounts' && (
@@ -287,9 +377,11 @@ function Dashboard() {
                   <CreditCard />
                   <span>
                     {a.account.name}
-                    <small>•••• {a.card.lastFour}</small>
+                    <small>
+                      •••• {a.card.lastFour} · {a.account.currency}
+                    </small>
                   </span>
-                  <b>{hidden ? '••••' : money(a.balance)}</b>
+                  <b>{hidden ? '••••' : money(a.balance, false, a.account.currency)}</b>
                 </button>
               ))}
             </>
@@ -298,7 +390,7 @@ function Dashboard() {
             <>
               <Icon className="title-icon" />
               <h2>{op.description}</h2>
-              <div className="confirm-sum">{hidden ? '••••' : money(op.amount, true)}</div>
+              <div className="confirm-sum">{hidden ? '••••' : money(op.amount, true, currency)}</div>
               <div className="field">
                 Статус<b className="positive">Выполнено</b>
               </div>
@@ -315,41 +407,18 @@ function Dashboard() {
             </>
           )}
           {panel === 'cards' && (
-            <>
-              <h2>Мои карты</h2>
-              <div className="tabs">
-                {accounts.map((a, i) => (
-                  <button
-                    key={i}
-                    className={i === index ? 'active' : ''}
-                    onClick={() => {
-                      show(i)
-                      setError('')
-                    }}
-                  >
-                    •••• {a.card.lastFour}
-                  </button>
-                ))}
-              </div>
-              <div className="field">
-                Счёт<b>{current.account.name}</b>
-              </div>
-              <div className="field">
-                Карта<b>{current.card.frozen ? 'Заморожена' : 'Активна'}</b>
-              </div>
-              <p className="muted">
-                Заморозка отключает оплату покупок. Переводы со счёта остаются доступны.
-              </p>
-              <button
-                disabled={busy}
-                className="secondary full"
-                onClick={() => run(() => api.freeze(current.account.id, !current.card.frozen))}
-              >
-                <Snowflake size={20} />
-                {current.card.frozen ? 'Разморозить карту' : 'Заморозить карту'}
-              </button>
-            </>
+            <ManageCard
+              key={current.account.id}
+              {...base}
+              current={current}
+              select={show}
+              issue={() => open('issue')}
+              refresh={() => refetch()}
+            />
           )}
+          {panel === 'issue' && <Issue {...base} />}
+          {panel === 'savings' && <Savings {...base} />}
+          {panel === 'rewards' && <Rewards {...base} />}
           {panel === 'profile' && (
             <>
               <CircleUserRound className="title-icon" />

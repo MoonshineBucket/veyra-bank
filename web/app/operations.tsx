@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import {
+  PiggyBank,
+  Landmark,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -14,9 +16,15 @@ import {
   ShoppingCart,
   TvMinimalPlay,
 } from 'lucide-react'
-import { money, type Operation } from '@veyra/api-client'
+import { money, type Currency, type Operation } from '@veyra/api-client'
 
 const entries = {
+  'Пополнение цели': [PiggyBank, 'Сбережения', '#54d7bb'],
+  'Закрытие цели': [PiggyBank, 'Сбережения', '#54d7bb'],
+  'Открытие вклада': [Landmark, 'Вклады', '#a88afa'],
+  'Закрытие вклада': [Landmark, 'Вклады', '#a88afa'],
+  'Проценты по вкладу': [Landmark, 'Доходы', '#57d799'],
+  Кешбэк: [ArrowDownLeft, 'Бонусы', '#61e8a7'],
   Супермаркет: [ShoppingCart, 'Продукты', '#a88afa'],
   Кофейня: [Coffee, 'Кафе и рестораны', '#f7ad65'],
   Такси: [CarFront, 'Транспорт', '#54d7bb'],
@@ -29,6 +37,7 @@ const entries = {
 } as const
 
 export function category(text: string) {
+  if (text.startsWith('Обмен ')) return [ArrowLeftRight, 'Обмен валют', '#ab93ff'] as const
   return entries[text as keyof typeof entries] ?? ([ShoppingBag, 'Другое', '#96a1bf'] as const)
 }
 export function date(text: string, full = false) {
@@ -51,11 +60,13 @@ export function date(text: string, full = false) {
 
 export function List({
   items,
+  currency,
   hidden,
   history,
   onOpen,
 }: {
   items: Operation[]
+  currency: Currency
   hidden: boolean
   history?: boolean
   onOpen: (item: Operation) => void
@@ -96,7 +107,7 @@ export function List({
             </span>
             <span className="op-date">{date(item.bookedAt)}</span>
             <span className={'op-sum ' + (!item.amount.startsWith('-') ? 'positive' : '')}>
-              {hidden ? '••••' : money(item.amount, true)}
+              {hidden ? '••••' : money(item.amount, true, currency)}
               <small>{date(item.bookedAt)}</small>
             </span>
             <ChevronRight className="row-chevron" size={16} />
@@ -107,13 +118,22 @@ export function List({
   )
 }
 
-export function Spending({ items, hidden }: { items: Operation[]; hidden: boolean }) {
+export function Spending({
+  items,
+  hidden,
+  currency,
+}: {
+  items: Operation[]
+  hidden: boolean
+  currency: Currency
+}) {
   const [days, setDays] = useState('7')
   const groups = new Map<string, { color: string; sum: number }>()
   for (const op of items) {
     if (
       !op.amount.startsWith('-') ||
-      op.description === 'Между своими счетами' ||
+      ['Между своими счетами', 'Открытие вклада', 'Пополнение цели'].includes(op.description) ||
+      op.description.startsWith('Обмен ') ||
       Date.now() - Date.parse(op.bookedAt) > Number(days) * 86400000
     )
       continue
@@ -122,7 +142,7 @@ export function Spending({ items, hidden }: { items: Operation[]; hidden: boolea
   }
   const lines = Array.from(groups.entries()).sort((a, b) => b[1].sum - a[1].sum)
   const total = lines.reduce((acc, [, v]) => acc + v.sum, 0)
-  const fmt = (n: number) => (hidden ? '••••' : money((n / 100).toFixed(2)))
+  const fmt = (n: number) => (hidden ? '••••' : money((n / 100).toFixed(2), false, currency))
   let offset = 0
   return (
     <section className="panel spend">

@@ -1019,3 +1019,198 @@ form input {
     transition: none !important;
   }
 }
+
+.bankcard {
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.bankcard:active {
+  cursor: grabbing;
+}
+.bankcard.dragging {
+  transition: none;
+}
+.dots button {
+  width: 18px;
+  height: 32px;
+}
+.dots {
+  bottom: -35px;
+  gap: 2px;
+}
+
+.tone2 {
+  background: radial-gradient(ellipse at 70% 0%, #578fff, #1d4ab8 50%, #091848);
+}
+.tone2 .silk {
+  filter: hue-rotate(-35deg);
+  transform: scaleX(-1);
+}
+.tone3 {
+  background: radial-gradient(ellipse at 75% 0%, #ff926b, #ba3869 50%, #490c43);
+}
+.tone3 .silk {
+  filter: hue-rotate(95deg);
+  transform: scaleY(-1);
+}
+.card-label {
+  font-size: 3.2cqw;
+  letter-spacing: 0.3cqw;
+}
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin: 0 0 22px;
+}
+.shortcuts button,
+.plan-row {
+  background: #1b1b25;
+  border: 1px solid #ffffff0a;
+  border-radius: 18px;
+  padding: 17px 20px;
+  gap: 14px;
+  font-size: 16px;
+  justify-content: start;
+  text-align: left;
+  letter-spacing: -0.25px;
+}
+.shortcuts svg:first-child,
+.plan-row svg {
+  color: #b79eff;
+  background: #9c71ff1c;
+  border-radius: 13px;
+  width: 42px;
+  height: 42px;
+  padding: 10px;
+}
+.shortcuts button:nth-child(2) svg:first-child {
+  color: #5ce0bd;
+  background: #51e6af14;
+}
+.shortcuts button:last-child svg:first-child {
+  color: #ffb58c;
+  background: #ff985618;
+}
+.shortcuts svg:last-child {
+  width: 18px;
+  color: var(--soft);
+  margin-left: auto;
+}
+.shortcuts small,
+.plan-row small {
+  margin-top: 3px;
+  letter-spacing: 0;
+}
+.shortcuts button:hover,
+.plan-row:hover {
+  background: #24232e;
+}
+dialog h2,
+.plan-row span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+dialog label {
+  font-size: 14px;
+  display: block;
+  margin: 15px 0 12px;
+  color: #cac9d4;
+}
+dialog select {
+  margin-top: 8px;
+  display: block;
+  width: 100%;
+  border-radius: 11px;
+  background: #111119;
+  border: 1px solid #3c3b4a;
+  padding: 12px;
+  font-size: 16px;
+}
+.designs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.design {
+  border: 2px solid transparent;
+  border-radius: 14px;
+  height: 90px;
+  justify-content: space-between;
+  padding: 18px;
+}
+.design[aria-pressed='true'] {
+  border-color: white;
+}
+.design.tone0 {
+  background: linear-gradient(145deg, #ad7fff, #4122b2);
+}
+.design.tone1 {
+  background: linear-gradient(145deg, #2fc1c3, #043479);
+}
+.plan-row {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 12px;
+  background: #24242e;
+}
+.plan-row span {
+  flex: 1;
+}
+progress {
+  width: 100%;
+  accent-color: var(--purple);
+  height: 8px;
+}
+.quiet.back {
+  margin: 0 0 12px;
+  padding: 0 4px;
+  min-height: 28px;
+  font-size: 13px;
+}
+@media (max-width: 930px) {
+  .shortcuts {
+    gap: 9px;
+  }
+  .shortcuts button {
+    padding: 13px 10px;
+    gap: 10px;
+    font-size: 14px;
+  }
+  .shortcuts svg:last-child {
+    display: none;
+  }
+  .shortcuts small {
+    font-size: 11px;
+  }
+}
+@media (max-width: 740px) {
+  .shortcuts {
+    order: 4;
+    gap: 8px;
+    margin-bottom: 18px;
+  }
+  .shortcuts button {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    padding: 11px 1px;
+    gap: 5px;
+    font-size: 12px;
+    border-radius: 14px;
+  }
+  .shortcuts svg:first-child {
+    width: 27px;
+    height: 27px;
+    padding: 3px;
+    background: transparent !important;
+  }
+  .shortcuts small {
+    display: none;
+  }
+  .actions {
+    margin-bottom: 9px;
+  }
+}

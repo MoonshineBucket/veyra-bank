@@ -1,17 +1,50 @@
 export type Operation = { id: string; bookedAt: string; amount: string; description: string }
-export type Details = {
-  account: { id: string; name: string; currency: 'RUB' }
-  card: { id: string; accountId: string; lastFour: string; frozen: boolean }
+export const symbols = { RUB: '₽', USD: '$', EUR: '€' } as const
+export type Currency = keyof typeof symbols
+export const currencies = Object.keys(symbols) as Currency[]
+export const designs = { IRIS: 'Ирис', LAGOON: 'Лагуна', COBALT: 'Кобальт', SUNSET: 'Закат' } as const
+export type Design = keyof typeof designs
+export const palettes = Object.keys(designs) as Design[]
+export type Plan = {
+  id: string
+  title: string
+  target: string
   balance: string
+  maturity: string | null
+  interest: string
+  matured: boolean
+}
+export type Product =
+  | { action: 'ISSUE'; currency: Currency; design: Design }
+  | { action: 'GOAL'; title: string; amount: string }
+  | { action: 'DEPOSIT'; amount: string }
+  | { action: 'SAVE'; planId: string; amount: string }
+  | { action: 'CLOSE'; planId: string }
+  | { action: 'REDEEM' }
+export type Details = {
+  account: { id: string; name: string; currency: Currency }
+  card: {
+    id: string
+    accountId: string
+    lastFour: string
+    frozen: boolean
+    design: Design
+    dailyLimit: string | null
+  }
+  balance: string
+  spentToday: string
   operations: Operation[]
 }
 export type Wallet = {
   demo: true
   customer: { id: string; username: string | null; displayName: string }
   accounts: Details[]
+  rates: Record<Currency, number>
+  plans: Plan[]
+  rewards: string
 }
 export type Mode = 'demo' | 'register' | 'login'
-export type Kind = 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
+export type Kind = 'EXCHANGE' | 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
 export type Order = {
   kind: Kind
   accountId: string
@@ -20,6 +53,7 @@ export type Order = {
   username?: string
 }
 export const titles: Record<Kind, string> = {
+  EXCHANGE: 'Обмен валют',
   OWN: 'Между своими счетами',
   USER: 'Клиенту Veyra',
   TOP_UP: 'Пополнение',
@@ -31,7 +65,17 @@ const errors: Record<string, string> = {
   invalid_request: 'Проверьте введённые данные',
   password_too_long: 'Пароль превышает 72 байта',
   username_taken: 'Логин уже занят',
-  invalid_amount: 'Укажите сумму от 0,01 до 1 000 000 ₽',
+  invalid_amount: 'Укажите сумму от 0,01 до 1 000 000',
+  limit_exceeded: 'Превышен дневной лимит покупок по карте',
+  exchange_too_small: 'Сумма после обмена меньше 0,01',
+  rub_only: 'Переводы по логину доступны в рублях',
+  invalid_limit: 'Укажите неотрицательный лимит с точностью до двух знаков',
+  no_rewards: 'Нет доступных бонусов',
+  title_required: 'Укажите название цели',
+  plan_not_found: 'Цель или вклад уже закрыты',
+  goal_exceeded: 'Сумма превышает остаток до цели',
+  too_many_cards: 'Можно иметь до 10 карт',
+  too_many_plans: 'Можно открыть до 8 целей и вкладов',
   insufficient_funds: 'Недостаточно средств на счёте',
   login_required: 'Для перевода другому клиенту войдите в профиль',
   invalid_recipient: 'Выберите другой счёт',
@@ -83,6 +127,13 @@ export function client(base: string, token?: string) {
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
     logout: () => send<void>('/auth/logout', 'POST'),
+    product: (payload: Product, key: string) => send<{ id: string }>('/products', 'POST', payload, key),
+    limit: (accountId: string, amount: string) => {
+      const value = amount.trim().replace(',', '.')
+      if (value && !/^\d{1,9}(\.\d{1,2})?$/.test(value)) throw new ApiError(400, 'invalid_limit')
+      return send<void>('/accounts/' + accountId + '/limit', 'PUT', { amount: value || 'NONE' })
+    },
+    ticket: () => send<{ ticket: string }>('/live-ticket', 'POST'),
     wallet: () => send<Wallet>('/wallet'),
     freeze: (accountId: string, frozen: boolean) =>
       send<void>('/accounts/' + accountId + '/card', 'PUT', { frozen }),
@@ -90,12 +141,34 @@ export function client(base: string, token?: string) {
   }
 }
 
-export function money(value: string, signed = false) {
+export function money(value: string, signed = false, currency: Currency = 'RUB') {
   const [whole, cents = '00'] = value.replace('-', '').split('.')
   const prefix = value.startsWith('-') ? '−' : signed ? '+' : ''
   return (
-    prefix + whole.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + ',' + cents.padEnd(2, '0') + '\u00a0₽'
+    prefix +
+    whole.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') +
+    ',' +
+    cents.padEnd(2, '0') +
+    '\u00a0' +
+    symbols[currency]
   )
+}
+
+export function positive(value: string) {
+  const raw = value.trim().replace(',', '.')
+  if (!/^\d{1,7}([.]\d{1,2})?$/.test(raw)) throw new ApiError(400, 'invalid_amount')
+  const [rubles, cents = ''] = raw.split('.')
+  const amount = String(Number(rubles)) + '.' + cents.padEnd(2, '0')
+  const minor = Number(amount.replace('.', ''))
+  if (minor < 1 || minor > 100000000) throw new ApiError(400, 'invalid_amount')
+  return amount
+}
+
+export function destinationsFor(accounts: Details[], source: Details, exchange: boolean) {
+  const same = (d: Details) => d.account.currency === source.account.currency
+  const other = accounts.filter((d) => d.account.id !== source.account.id)
+  const foreign = other.filter((d) => !same(d))
+  return exchange ? foreign : [...other.filter(same), ...foreign]
 }
 
 export function prepare(
@@ -105,12 +178,10 @@ export function prepare(
   value: string,
   recipient: string,
 ): Order {
-  const raw = value.trim().replace(',', '.')
-  if (!/^\d{1,7}([.]\d{1,2})?$/.test(raw)) throw new ApiError(400, 'invalid_amount')
-  const [rubles, cents = ''] = raw.split('.')
-  const amount = String(Number(rubles)) + '.' + cents.padEnd(2, '0')
+  const amount = positive(value)
   const minor = Number(amount.replace('.', ''))
-  if (minor < 1 || minor > 100000000) throw new ApiError(400, 'invalid_amount')
+  if (kind === 'EXCHANGE' && from.account.currency === other.account.currency)
+    throw new ApiError(400, 'invalid_recipient')
   if (kind !== 'TOP_UP' && minor > Number(from.balance.replace('.', '')))
     throw new ApiError(409, 'insufficient_funds')
   if (kind === 'PURCHASE' && from.card.frozen) throw new ApiError(409, 'card_frozen')
@@ -120,11 +191,72 @@ export function prepare(
     kind,
     accountId: from.account.id,
     amount,
-    ...(kind === 'OWN' && { destinationId: other.account.id }),
+    ...((kind === 'OWN' || kind === 'EXCHANGE') && { destinationId: other.account.id }),
     ...(kind === 'USER' && { username: recipient.trim() }),
   }
 }
 
 export function message(e: unknown) {
   return e instanceof ApiError ? e.message : 'Произошла ошибка. Повторите попытку'
+}
+
+// A small jitter can still be a tap. Vertical gestures belong to the parent scroll view.
+export function swipeStep(dx: number, dy: number, width: number) {
+  if (Math.abs(dx) < Math.max(36, Math.min(64, width * 0.15)) || Math.abs(dx) < Math.abs(dy) * 1.4)
+    return 0
+  return dx < 0 ? 1 : -1
+}
+
+export function adjacent(index: number, step: number, count: number) {
+  return (index + step + count) % count
+}
+
+export function estimate(value: string, from: Currency, to: Currency, rates: Wallet['rates']) {
+  const cents = Math.floor((Number(positive(value).replace('.', '')) * rates[from]) / rates[to])
+  if (!cents) throw new ApiError(400, 'exchange_too_small')
+  return (cents / 100).toFixed(2)
+}
+
+// The short-lived ticket is used once. Socket frames carry no balances or session credentials.
+export function watchWallet(bank: ReturnType<typeof client>, origin: string, refresh: () => void) {
+  let socket: WebSocket | undefined
+  let stopped = false
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let wait = 1000
+  function again() {
+    if (stopped) return
+    retry = setTimeout(connect, wait)
+    wait = Math.min(wait * 2, 30000)
+  }
+  async function connect() {
+    try {
+      const { ticket } = await bank.ticket()
+      if (stopped) return
+      const ws = new WebSocket(
+        origin.replace(/^http/, 'ws') + '/wallet-live?ticket=' + encodeURIComponent(ticket),
+      )
+      socket = ws
+      ws.onopen = () => {
+        wait = 1000
+        if (!stopped) refresh()
+      }
+      ws.onmessage = (e) => {
+        if (!stopped && e.data === 'wallet.changed') refresh()
+      }
+      ws.onclose = again
+      ws.onerror = () => ws.close()
+    } catch {
+      again()
+    }
+  }
+  void connect()
+  const check = setInterval(() => {
+    if (socket?.readyState !== 1) refresh()
+  }, 5000)
+  return () => {
+    stopped = true
+    clearInterval(check)
+    clearTimeout(retry)
+    socket?.close()
+  }
 }
