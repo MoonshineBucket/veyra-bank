@@ -52,10 +52,15 @@ try:
     adb("shell", "input", "tap", *find("Платежи"))
     find("По телефону и СБП")
     capture("payments")
-    print("Standalone APK opened a demo account and switched to payments")
+    adb("shell", "input", "tap", *find("История"))
+    adb("shell", "input", "tap", *find("Аналитика"))
+    adb("shell", "input", "tap", *find("По месяцам"))
+    find("Поступило")
+    capture("months")
+    print("Standalone APK opened a demo account, payments and monthly analytics")
 except Exception:
     capture("failure")
-    print(adb("logcat", "-b", "crash", "-d")[-3500:])
+    print(adb("logcat", "-b", "crash", "-d")[:5000])
     print(adb("logcat", "-d", "AndroidRuntime:E", "ReactNativeJS:I", "ReactNative:W",
               "ExpoModulesCore:W", "*:S")[-4500:])
     raise

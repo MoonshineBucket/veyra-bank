@@ -1,9 +1,17 @@
 import { test, expect, type Page } from '@playwright/test'
-import { monthStats, chooseAction, defaultLayout } from '@veyra/api-client'
+import { monthStats, chooseAction, defaultLayout, points } from '@veyra/api-client'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
 const click = (p: Page, name: string) => button(p, name).click()
 const pane = (p: Page) => p.getByRole('dialog')
+
+test('Russian reward amounts work on devices without Intl.PluralRules', () => {
+  for (const n of [0, 5, 11, 12, 14, 20, 111, 114]) expect(points(String(n))).toBe(`+${n},00 баллов`)
+  for (const n of [1, 21, 101]) expect(points(String(n))).toBe(`+${n},00 балл`)
+  for (const n of [2, 4, 23, 102]) expect(points(String(n))).toBe(`+${n},00 балла`)
+  expect(points('1.50')).toBe('+1,50 балла')
+  expect(points('-21.00', false)).toBe('−21,00 балл')
+})
 
 test('comparison keeps cents and handles a zero baseline, home swaps without duplicates', () => {
   const rows = [

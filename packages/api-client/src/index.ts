@@ -566,11 +566,18 @@ export function dayLabel(age: number) {
   })
 }
 
-const plural = new Intl.PluralRules('ru')
+// Android Hermes does not always provide Intl.PluralRules.
+function pointSuffix(value: string) {
+  const amount = Math.abs(Number(value))
+  if (!Number.isInteger(amount)) return 'балла'
+  const lastTwo = amount % 100
+  if (lastTwo >= 11 && lastTwo <= 14) return 'баллов'
+  const last = amount % 10
+  if (last === 1) return 'балл'
+  return last >= 2 && last <= 4 ? 'балла' : 'баллов'
+}
 export function points(value: string, signed = true) {
-  const form = plural.select(Number(value))
-  const suffix = form === 'one' ? 'балл' : form === 'many' ? 'баллов' : 'балла'
-  return (signed ? '+' : '') + money(value).slice(0, -2) + ' ' + suffix
+  return money(value, signed).slice(0, -2) + ' ' + pointSuffix(value)
 }
 export function monthName(program: Program) {
   return new Date(program.month + '-01T00:00:00Z').toLocaleDateString('ru-RU', {
