@@ -4,6 +4,7 @@ import com.veyra.bank.account.Account;
 import com.veyra.bank.account.WalletAccounts;
 import com.veyra.bank.auth.Customers;
 import com.veyra.bank.card.Cards;
+import com.veyra.bank.card.CardPins;
 import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Bookings.Booking;
 import com.veyra.bank.ledger.Exchange;
@@ -38,10 +39,11 @@ class TransferService {
     private final Bookings bookings;
     private final Ledger ledger;
     private final Cards cards;
+    private final CardPins pins;
     private final ApplicationEventPublisher events;
 
     BigDecimal validateTemplate(UUID owner, Request request) {
-        if (request.phone() != null || request.kind() == Kind.TOP_UP || request.kind() == Kind.PURCHASE)
+        if (request.pin() != null || request.bank() != null || request.phone() != null || request.kind() == Kind.TOP_UP || request.kind() == Kind.PURCHASE)
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         var amount = amount(request);
         var mine = accounts.forOwner(owner);
@@ -84,7 +86,9 @@ class TransferService {
         }
 
         if (customers.paused(owner)) throw new ResponseStatusException(FORBIDDEN, "payments_paused");
-        if (request.phone() != null) phones.verify(request.phone(), request.username());
+        if (request.kind() == Kind.PURCHASE && cards.forAccount(account.id()).pinSet())
+            pins.verify(account.id(), request.pin());
+        if (request.phone() != null && request.bank() == null) phones.verify(request.phone(), request.username());
         accounts.lockPair(posting.sourceId(), posting.destinationId());
         boolean purchase = request.kind() == Kind.PURCHASE;
         var balance = ledger.statementFor(account.id()).balance();
@@ -129,7 +133,7 @@ class TransferService {
         if (card.overdue()) throw new ResponseStatusException(CONFLICT, "grace_expired");
         var available = balance.add(new BigDecimal(card.creditLimit()));
         if (available.compareTo(amount) < 0) throw new ResponseStatusException(CONFLICT, "credit_limit");
-        if (balance.signum() == 0) cards.beginGrace(id);
+        if (balance.signum() >= 0 && balance.compareTo(amount) < 0) cards.beginGrace(id);
         return available;
     }
 
@@ -139,7 +143,9 @@ class TransferService {
     }
 
     private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
-        if (request.phone() != null && request.kind() != Kind.USER)
+        if ((request.pin() != null && request.kind() != Kind.PURCHASE)
+                || (request.bank() != null && request.phone() == null)
+                || (request.phone() != null && request.kind() != Kind.USER))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         if (request.kind() != Kind.PURCHASE && (request.category() != null || request.expectedRate() != null))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
@@ -163,6 +169,9 @@ class TransferService {
             case USER -> {
                 if (!account.currency().equals("RUB")) throw new ResponseStatusException(BAD_REQUEST, "rub_only");
                 if (customers.get(owner).guest()) throw new ResponseStatusException(FORBIDDEN, "login_required");
+                if (request.bank() != null)
+                    yield new Booking(id, account.id(), Exchange.settlement("RUB"), amount,
+                            phones.route(request.bank(), request.phone(), request.username()));
                 var recipient = customers.registeredId(request.username().toLowerCase(Locale.ROOT))
                         .filter(other -> !other.equals(owner)).flatMap(accounts::current)
                         .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "recipient_not_found"));

@@ -912,4 +912,134 @@ class WalletApiTest {
         jdbc.sql("update customer set is_admin=false where username='supportstaff'").update();
         mvc.perform(get("/api/v1/admin").header("Authorization", operator)).andExpect(status().isForbidden());
     }
+
+    @Test
+    void simulatedInterbankTransferRequiresTheMatchingDirectoryEntry() throws Exception {
+        var user = session("register", "fastpay");
+        String payload = """
+                {"phone":"+70000000001","bank":"MAYAK"}
+                """;
+        send(user, "phone/resolve", payload.replace("MAYAK", "SEVER")).andExpect(status().isNotFound());
+        var recipient = body(send(user, "phone/resolve", payload));
+        var order = """
+                {"kind":"USER","accountId":"%s","amount":"950","username":"%s","phone":"+70000000001","bank":"MAYAK"}
+                """.formatted(id(accounts(user), 0), recipient.path("username").asString());
+        transfer(user, UUID.randomUUID(), order.replace("mayak01","other")).andExpect(status().isConflict());
+        var key = UUID.randomUUID();
+        var result = body(transfer(user, key, order));
+        assertThat(body(transfer(user, key, order))).isEqualTo(result);
+        assertThat(accounts(user).at("/0/balance").asString()).isEqualTo("79469.50");
+        assertThat(accounts(user).at("/0/operations/0/description").asString()).contains("СБП", "Маяк").doesNotContain("7000");
+    }
+
+    @Test
+    void privateCardDetailsRotationAndPurchasePinSharePersistentAttemptLimit() throws Exception {
+        var auth = session("demo", null);
+        var account = id(accounts(auth), 0);
+        var path = "accounts/" + account + "/";
+        var pin = "{\"pin\":\"7531\"}";
+        send(session("demo", null), path+"details", "{}").andExpect(status().isNotFound());
+        var number = body(send(auth, path+"details", "{}")).get("number").asString();
+        assertThat(number).startsWith("0000").hasSize(16);
+        update(auth, path+"pin", pin).andExpect(status().isNoContent());
+        assertThat(accounts(auth).at("/0/card/pinSet").asBoolean()).isTrue();
+        assertThat(wallet(auth).toString()).doesNotContain("pinHash", number);
+        var request = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"100","pin":"7531"}
+                """.formatted(account);
+        transfer(auth, UUID.randomUUID(), request.replace(",\"pin\":\"7531\"", ""))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("pin_required"));
+        body(transfer(auth, UUID.randomUUID(), request));
+        update(auth, path+"pin", "{\"previous\":\"7531\",\"pin\":\"6134\"}").andExpect(status().isNoContent());
+        transfer(auth, UUID.randomUUID(), request).andExpect(status().isForbidden());
+        send(auth, path+"details", pin).andExpect(status().isForbidden());
+        update(auth, path+"pin", "{\"previous\":\"7531\",\"pin\":\"1234\"}").andExpect(status().isTooManyRequests());
+        transfer(auth, UUID.randomUUID(), request.replace("7531","6134")).andExpect(status().isTooManyRequests());
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80319.50");
+        jdbc.sql("update payment_card set pin_blocked_until=now()-interval '1 minute' where account_id=?")
+                .param(UUID.fromString(account)).update();
+        assertThat(body(send(auth,path+"details", "{\"pin\":\"6134\"}")).get("number").asString()).isEqualTo(number);
+    }
+
+    @Test
+    void refundRestoresBalanceLimitsAndPointsExactlyOnce() throws Exception {
+        var user = session("demo", null);
+        var before = wallet(user);
+        var account = id(before.path("accounts"), 0);
+        var purchase = buy(user, account, "CAFE", "200.00");
+        var path = "purchases/" + purchase.get("id").asString();
+        var request = "{\"action\":\"REFUND\"}";
+        send(session("demo",null),path,request).andExpect(status().isNotFound());
+        send(user, path, request).andExpect(status().isNoContent());
+        send(user, path, request).andExpect(status().isNoContent());
+        var after = wallet(user);
+        assertThat(after.at("/claims/0/status").asString()).isEqualTo("REFUNDED");
+        assertThat(after.at("/accounts/0/operations/0/description").asString()).contains("Возврат");
+        for (String field : List.of("/accounts/0/balance","/accounts/0/spentToday","/accounts/0/expenses",
+                "/rewards","/rewardsHistory","/cashback/offers"))
+            assertThat(after.at(field)).isEqualTo(before.at(field));
+        send(user,"purchases/"+after.at("/claims/0/refundId").asString(),request).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void disputesRequireOperatorResolutionAndCannotBePaidTwice() throws Exception {
+        var staff = session("register", "claimstaff");
+        jdbc.sql("update customer set is_admin=true where username='claimstaff'").update();
+        var user = session("demo", null);
+        var admin = "admin/" + wallet(user).at("/customer/id").asString();
+        for (var action : List.of("APPROVE","DECLINE")) {
+            var id = buy(user, id(accounts(user),0), "CAFE","90").path("id").asString();
+            send(user,"purchases/"+id,"{\"action\":\"DISPUTE\",\"reason\":\"Не узнаю покупку\"}")
+                    .andExpect(status().isNoContent());
+            send(user,"purchases/"+id,"{\"action\":\"REFUND\"}").andExpect(status().isConflict());
+            String decision = "{\"action\":\""+action+"\",\"target\":\""+id+"\"}";
+            send(user,admin,decision).andExpect(status().isForbidden());
+            send(staff,admin,decision).andExpect(status().isNoContent());
+            send(staff,admin,decision).andExpect(status().isConflict());
+            assertThat(wallet(user).at("/claims/0/status").asString())
+                    .isEqualTo(action.equals("APPROVE") ? "REFUNDED" : "DECLINED");
+        }
+        assertThat(accounts(user).at("/0/balance").asString()).isEqualTo("80329.50");
+    }
+
+    private ResultActions family(String user, UUID key, String data) throws Exception {
+        return mvc.perform(post("/api/v1/family").header("Authorization", user)
+                .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(data));
+    }
+
+    @Test
+    void familyRequiresConsentAndSerializesConcurrentSpendingAcrossMembers() throws Exception {
+        var owner = session("register","homeowner");
+        var member = session("register","homemember");
+        family(owner, UUID.randomUUID(), "{\"action\":\"CREATE\",\"amount\":\"1000\"}").andExpect(status().isNoContent());
+        var id = wallet(owner).at("/family/account/id").asString();
+        var action = "{\"id\":\""+id+"\",\"action\":\"%s\",\"amount\":\"700\",\"category\":\"Дом\"}";
+        family(owner, UUID.randomUUID(), "{\"id\":\""+id+"\",\"action\":\"INVITE\",\"username\":\"homemember\"}")
+                .andExpect(status().isNoContent());
+        assertThat(wallet(member).at("/family/account").isNull()).isTrue();
+        family(member,UUID.randomUUID(),action.formatted("SPEND")).andExpect(status().isForbidden());
+        family(member,UUID.randomUUID(),action.formatted("ACCEPT")).andExpect(status().isNoContent());
+        family(member,UUID.randomUUID(),action.formatted("LIMIT")).andExpect(status().isForbidden());
+        family(member,UUID.randomUUID(),action.formatted("WITHDRAW")).andExpect(status().isForbidden());
+        var key = UUID.randomUUID();
+        family(member,key,action.formatted("FUND")).andExpect(status().isNoContent());
+        family(member,key,action.formatted("FUND")).andExpect(status().isNoContent());
+        family(member,key,action.formatted("SPEND")).andExpect(status().isConflict());
+        family(owner,UUID.randomUUID(),action.formatted("FUND")).andExpect(status().isNoContent());
+        assertThat(wallet(member).at("/family/account/balance").asString()).isEqualTo("1400.00");
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var results = List.of(owner,member).stream().map(actor -> pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                return family(actor,UUID.randomUUID(),action.formatted("SPEND")).andReturn().getResponse().getStatus();
+            })).toList();
+            assertThat(List.of(results.getFirst().get(15,TimeUnit.SECONDS), results.getLast().get(15,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(204,409);
+        }
+        assertThat(wallet(owner).at("/family/account/spent").asString()).isEqualTo("700.00");
+        assertThat(wallet(member).at("/family/account/balance").asString()).isEqualTo("700.00");
+        family(member,UUID.randomUUID(),action.formatted("LEAVE")).andExpect(status().isNoContent());
+        family(member,UUID.randomUUID(),action.formatted("SPEND")).andExpect(status().isForbidden());
+        assertThat(wallet(member).at("/family/account").isNull()).isTrue();
+    }
 }

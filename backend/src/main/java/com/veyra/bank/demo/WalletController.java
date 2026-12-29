@@ -14,6 +14,7 @@ import com.veyra.bank.ledger.Insights;
 import com.veyra.bank.products.Loans;
 import com.veyra.bank.products.Market;
 import com.veyra.bank.products.Bills;
+import com.veyra.bank.products.Family;
 import com.veyra.bank.live.WalletChanged;
 import com.veyra.bank.notifications.Devices;
 import com.veyra.bank.notifications.Inbox;
@@ -67,6 +68,8 @@ class WalletController {
     private final Loans loans;
     private final Market market;
     private final Bills bills;
+    private final Purchases purchases;
+    private final Family family;
     private final ApplicationEventPublisher events;
 
     @GetMapping("/wallet")
@@ -77,7 +80,8 @@ class WalletController {
         return new Wallet(true, customers.get(owner), details, Exchange.RATES,
                 bookings.rewards(owner).toPlainString(), plans.active(owner), templates.list(owner),
                 inbox.latest(owner), devices.status(principal), cashback.program(owner), schedules.list(owner),
-                loans.active(owner), insights.rewards(owner), market.portfolio(owner), bills.list(owner));
+                loans.active(owner), insights.rewards(owner), market.portfolio(owner), bills.list(owner),
+                purchases.list(owner), family.overview(owner));
     }
 
     private Details details(Account account) {
@@ -129,5 +133,6 @@ class WalletController {
                   String rewards, List<Plan> plans, List<Templates.Saved> templates,
                   List<Inbox.Notice> notices, Devices.Status push, Cashback.Program cashback,
                   List<Schedules.Plan> schedules, Loans.Loan loan, List<Insights.Earned> rewardsHistory,
-                  Market.Portfolio portfolio, List<Bills.Bill> subscriptions) {}
+                  Market.Portfolio portfolio, List<Bills.Bill> subscriptions,
+                  List<Purchases.Claim> claims, Family.Overview family) {}
 }

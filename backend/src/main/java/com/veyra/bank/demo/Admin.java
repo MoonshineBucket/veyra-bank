@@ -35,20 +35,26 @@ class Admin {
     private final Cards cards;
     private final Ledger ledger;
     private final Support support;
+    private final Purchases purchases;
     private final ApplicationEventPublisher events;
 
     record Client(UUID id, String username, String displayName, boolean paymentsPaused, boolean waiting) {}
     record Summary(Account account, String balance, boolean bankHold, List<Operation> operations) {}
     record Audit(String username, String action, UUID target, OffsetDateTime createdAt) {}
-    record File(Client client, List<Summary> accounts, List<Support.Message> messages, List<Audit> audit) {}
-    enum Action { PAUSE, RESUME, HOLD, RELEASE, REVIEW, REPLY }
+    record File(Client client, List<Summary> accounts, List<Support.Message> messages, List<Audit> audit,
+                List<Purchases.Claim> claims) {}
+    enum Action { PAUSE, RESUME, HOLD, RELEASE, REVIEW, REPLY, APPROVE, DECLINE }
     record Change(@NotNull Action action, UUID target, @Size(max = 600) String text) {}
 
     private static final String CLIENTS = """
-            select c.id, username, display_name, payments_paused, coalesce(m.sender<>'OPERATOR',false) as waiting
-            from customer c left join lateral (
+            select c.id, username, display_name, payments_paused,
+                   (pending or coalesce(m.sender<>'OPERATOR',false)) as waiting
+            from customer c cross join lateral (
+                select exists(select 1 from purchase_case where owner_id=c.id and status='OPEN') as pending
+            ) claims left join lateral (
                 select id,sender from support_message where owner_id=c.id order by id desc limit 1
-            ) m on true where (username is not null or m.id is not null) and not c.is_admin
+            ) m on true where not c.is_admin and (username is not null or m.id is not null
+                or exists(select 1 from purchase_case where owner_id=c.id and reason is not null))
             """;
 
     @GetMapping
@@ -75,7 +81,7 @@ class Admin {
                 select username, action, target, a.created_at from staff_audit a join customer c on c.id=a.actor
                 where customer_id=? order by a.id desc limit 30
                 """).param(id).query(Audit.class).list();
-        return new File(client, summaries, support.thread(id), audit);
+        return new File(client, summaries, support.thread(id), audit, purchases.list(id));
     }
 
     @PostMapping("/{id}")
@@ -99,6 +105,10 @@ class Admin {
                 boolean hold = request.action() == Action.HOLD;
                 jdbc.sql("update payment_card set bank_hold=? where account_id=?").params(hold, target).update();
                 yield hold ? "Банк заблокировал покупки по карте" : "Банк снял блокировку карты";
+            }
+            case APPROVE, DECLINE -> {
+                purchases.decide(id, target, request.action() == Action.APPROVE);
+                yield null;
             }
             case REVIEW -> {
                 if (target == null || !jdbc.sql("""

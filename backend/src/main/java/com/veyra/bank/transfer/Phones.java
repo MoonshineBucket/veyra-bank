@@ -27,8 +27,25 @@ class Phones {
     private final JdbcClient jdbc;
     private final ApplicationEventPublisher events;
 
-    record NumberInput(@NotBlank @Size(max = 40) String phone) {}
+    record NumberInput(@NotBlank @Size(max = 40) String phone, @Size(max = 16) String bank) {}
     record Recipient(String username, String displayName) {}
+
+    private record External(String bank, String name, String phone, Recipient payee) {}
+    private static final java.util.List<External> BANKS = java.util.List.of(
+            new External("MAYAK", "Маяк Демо", "+70000000001", new Recipient("mayak01", "Мария К.")),
+            new External("SEVER", "Север Демо", "+70000000002", new Recipient("sever02", "Артём М.")));
+
+    private External external(String bank, String phone) {
+        return BANKS.stream().filter(item -> item.bank().equals(bank) && item.phone().equals(phone))
+                .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "phone_not_found"));
+    }
+
+    String route(String bank, String phone, String username) {
+        var match = external(bank, normalize(phone));
+        if (!match.payee().username().equals(username))
+            throw new ResponseStatusException(CONFLICT, "phone_changed");
+        return "СБП · " + match.name() + " · " + match.payee().displayName();
+    }
 
     static String normalize(String value) {
         String n = value.replaceAll("[\\s\\p{Z}().‐‑-]", "");
@@ -50,6 +67,7 @@ class Phones {
     @ResponseStatus(NO_CONTENT)
     void bind(Principal principal, @Valid @RequestBody NumberInput body) {
         var owner = registered(principal);
+        if (body.bank() != null) throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         customers.lockForRequest(owner);
         var phone = normalize(body.phone());
         jdbc.sql("delete from phone_alias where owner_id=?").param(owner).update();
@@ -72,6 +90,7 @@ class Phones {
     Recipient resolve(Principal principal, @Valid @RequestBody NumberInput body) {
         var owner = registered(principal);
         var phone = normalize(body.phone());
+        if (body.bank() != null) return external(body.bank(), phone).payee();
         // Count unsuccessful searches too. No contact list or searched numbers are stored.
         int attempts = jdbc.sql("""
                 insert into phone_lookup(owner_id) values (?) on conflict(owner_id) do update set

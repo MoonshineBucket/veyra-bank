@@ -43,7 +43,9 @@ public class Bookings {
     public BigDecimal spentToday(UUID account) {
         return jdbc.sql("""
                 select coalesce(sum(amount),0.00) from ledger_transfer
-                where source_id=? and is_purchase and booked_at >= date_trunc('day', now(), 'UTC')
+                where source_id=? and is_purchase
+                and not exists(select 1 from purchase_case where purchase_id=ledger_transfer.id and status='REFUNDED')
+                and booked_at >= date_trunc('day', now(), 'UTC')
                 """).param(account).query(BigDecimal.class).single();
     }
 
