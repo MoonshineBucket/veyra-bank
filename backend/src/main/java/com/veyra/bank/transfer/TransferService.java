@@ -84,8 +84,9 @@ class TransferService {
 
         accounts.lockPair(posting.sourceId(), posting.destinationId());
         boolean purchase = request.kind() == Kind.PURCHASE;
-        if (purchase) checkCard(account.id(), amount);
-        if (request.kind() != Kind.TOP_UP && ledger.statementFor(account.id()).balance().compareTo(amount) < 0) {
+        var balance = ledger.statementFor(account.id()).balance();
+        if (purchase) balance = checkCard(account.id(), amount, balance);
+        if (request.kind() != Kind.TOP_UP && balance.compareTo(amount) < 0) {
             throw new ResponseStatusException(CONFLICT, "insufficient_funds");
         }
         if (request.kind() == Kind.EXCHANGE) {
@@ -94,10 +95,13 @@ class TransferService {
             if (converted.signum() == 0) throw new ResponseStatusException(BAD_REQUEST, "exchange_too_small");
             bookings.exchange(owner, key, posting, account.currency(), target, converted);
         } else {
-            int rate = purchase ? cashback.program(owner).rate(request.category()) : 0;
+            var program = purchase ? cashback.program(owner) : null;
+            var rubles = purchase ? Exchange.convert(amount, account.currency(), "RUB") : BigDecimal.ZERO;
+            if (purchase) program.checkBudget(request.category(), rubles);
+            int rate = purchase ? program.rate(request.category()) : 0;
             if (purchase && request.expectedRate() != null && request.expectedRate() != rate)
                 throw new ResponseStatusException(CONFLICT, "cashback_changed");
-            var bonus = purchase ? Exchange.convert(amount, account.currency(), "RUB")
+            var bonus = purchase ? rubles
                     .multiply(BigDecimal.valueOf(rate)).movePointLeft(2).setScale(2, RoundingMode.DOWN)
                     : BigDecimal.ZERO;
             bookings.book(owner, key, posting, rate, bonus);
@@ -110,13 +114,19 @@ class TransferService {
         return id;
     }
 
-    private void checkCard(UUID id, BigDecimal amount) {
+    private BigDecimal checkCard(UUID id, BigDecimal amount, BigDecimal balance) {
         var card = cards.lockForPayment(id);
         if (card.frozen()) throw new ResponseStatusException(CONFLICT, "card_frozen");
         String limit = card.dailyLimit();
         if (limit != null && bookings.spentToday(id).add(amount).compareTo(new BigDecimal(limit)) > 0) {
             throw new ResponseStatusException(CONFLICT, "limit_exceeded");
         }
+        if (card.creditLimit() == null) return balance;
+        if (card.overdue()) throw new ResponseStatusException(CONFLICT, "grace_expired");
+        var available = balance.add(new BigDecimal(card.creditLimit()));
+        if (available.compareTo(amount) < 0) throw new ResponseStatusException(CONFLICT, "credit_limit");
+        if (balance.signum() == 0) cards.beginGrace(id);
+        return available;
     }
 
     private Account find(List<Account> mine, UUID id) {
@@ -127,6 +137,8 @@ class TransferService {
     private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
         if (request.kind() != Kind.PURCHASE && (request.category() != null || request.expectedRate() != null))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
+        if (request.kind() != Kind.PURCHASE && accounts.isCredit(account.id()))
+            throw new ResponseStatusException(BAD_REQUEST, "credit_only");
         boolean own = request.kind() == Kind.OWN || request.kind() == Kind.EXCHANGE;
         if (own != (request.destinationId() != null) || (request.kind() == Kind.USER) != (request.username() != null)) {
             throw new ResponseStatusException(BAD_REQUEST, "invalid_recipient");
@@ -134,6 +146,7 @@ class TransferService {
         return switch (request.kind()) {
             case OWN, EXCHANGE -> {
                 Account target = find(mine, request.destinationId());
+                if (accounts.isCredit(target.id())) throw new ResponseStatusException(BAD_REQUEST, "credit_only");
                 boolean fx = request.kind() == Kind.EXCHANGE;
                 if (account.id().equals(target.id()) || fx == account.currency().equals(target.currency())) {
                     throw new ResponseStatusException(BAD_REQUEST, "invalid_recipient");

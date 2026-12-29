@@ -2,6 +2,7 @@ package com.veyra.bank.products;
 
 import com.veyra.bank.account.WalletAccounts;
 import com.veyra.bank.auth.Customers;
+import com.veyra.bank.card.Card;
 import com.veyra.bank.card.Cards;
 import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Bookings.Booking;
@@ -35,6 +36,7 @@ class ProductService {
     private final Ledger ledger;
     private final Bookings bookings;
     private final Plans plans;
+    private final Loans loans;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final ApplicationEventPublisher events;
@@ -44,7 +46,7 @@ class ProductService {
         customers.lockForRequest(owner);
         var payload = json.writeValueAsString(command);
         var saved = jdbc.sql("""
-                select result_id, payload=cast(? as jsonb) as matches from product_request
+                select result_id, jsonb_strip_nulls(payload)=jsonb_strip_nulls(cast(? as jsonb)) as matches from product_request
                 where customer_id=? and request_key=?
                 """).params(payload, owner, key).query((rs, i) -> {
             if (!rs.getBoolean("matches")) throw new ResponseStatusException(CONFLICT, "key_reused");
@@ -55,7 +57,22 @@ class ProductService {
         // Product commands and /transfers have independent idempotency namespaces.
         var bookingKey = UUID.randomUUID();
         UUID result = switch (command.action()) {
-            case ISSUE -> issue(owner, command);
+            case ISSUE, CREDIT -> issue(owner, command);
+            case PAY_CARD -> payCard(owner, primary, bookingKey, command);
+            case LOAN -> {
+                var value = amount(command);
+                var id = loans.open(owner, value, command.months());
+                var source = Exchange.settlement("RUB");
+                accounts.lockPair(source, primary);
+                bookings.book(owner, bookingKey, new Booking(UUID.randomUUID(), source, primary, value,
+                        "Выдача кредита"), 0, BigDecimal.ZERO);
+                yield id;
+            }
+            case PAY_LOAN -> {
+                var value = loans.pay(owner, command.planId(), command.installment());
+                fund(owner, primary, Exchange.settlement("RUB"), bookingKey, value, "Платёж по кредиту");
+                yield command.planId();
+            }
             case GOAL, DEPOSIT -> open(owner, primary, bookingKey, command);
             case SAVE, CLOSE -> changePlan(owner, primary, bookingKey, command);
             case REDEEM -> redeem(owner, primary, bookingKey);
@@ -64,6 +81,10 @@ class ProductService {
                 .params(owner, key, payload, result).update();
         events.publishEvent(new WalletChanged(owner, switch (command.action()) {
             case ISSUE -> "Выпущена виртуальная карта";
+            case CREDIT -> "Выпущена кредитная карта";
+            case PAY_CARD -> "Внесён платёж по кредитной карте";
+            case LOAN -> "Кредит зачислен на основной счёт";
+            case PAY_LOAN -> "Внесён платёж по кредиту";
             case GOAL -> "Создана цель";
             case DEPOSIT -> "Открыт вклад";
             case SAVE -> "Цель пополнена";
@@ -74,18 +95,35 @@ class ProductService {
     }
 
     private UUID issue(UUID owner, Command request) {
-        if (request.currency() == null || !Exchange.RATES.containsKey(request.currency()) || request.design() == null)
+        boolean credit = request.action() == ProductController.Action.CREDIT;
+        if (!credit && (request.currency() == null || !Exchange.RATES.containsKey(request.currency()) || request.design() == null))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         var existing = accounts.forOwner(owner);
+        if (credit && existing.stream().anyMatch(a -> accounts.isCredit(a.id())))
+            throw new ResponseStatusException(CONFLICT, "credit_active");
         if (existing.size() >= 10) throw new ResponseStatusException(CONFLICT, "too_many_cards");
         var used = existing.stream().map(account -> cards.forAccount(account.id()).lastFour()).toList();
         String suffix;
         do {
             suffix = String.valueOf(ThreadLocalRandom.current().nextInt(1000, 10000));
         } while (used.contains(suffix));
-        var account = accounts.open(owner, WalletAccounts.Kind.EXTRA, "Карта • " + suffix, request.currency());
-        cards.issue(account, suffix, request.design());
+        var account = credit ? accounts.open(owner, WalletAccounts.Kind.CREDIT, "Кредитная карта")
+                : accounts.open(owner, WalletAccounts.Kind.EXTRA, "Карта • " + suffix, request.currency());
+        cards.issue(account, suffix, credit ? Card.Design.SUNSET : request.design());
+        if (credit) cards.enableCredit(account);
         return account;
+    }
+
+    private UUID payCard(UUID owner, UUID primary, UUID key, Command command) {
+        var card = command.planId();
+        if (card == null || !accounts.owns(owner, card) || !accounts.isCredit(card))
+            throw new ResponseStatusException(NOT_FOUND, "account_not_found");
+        var payment = amount(command);
+        var debt = ledger.statementFor(card).balance().negate();
+        if (payment.compareTo(debt) > 0) throw new ResponseStatusException(CONFLICT, "overpayment");
+        fund(owner, primary, card, key, payment, "Погашение кредитной карты");
+        if (payment.compareTo(debt) == 0) cards.clearGrace(card);
+        return card;
     }
 
     private UUID open(UUID owner, UUID primary, UUID key, Command request) {

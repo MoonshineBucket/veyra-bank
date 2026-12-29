@@ -14,7 +14,7 @@ public class WalletAccounts {
 
     private final JdbcClient jdbc;
 
-    public enum Kind { CURRENT, SAVINGS, FOREIGN, EXTRA }
+    public enum Kind { CURRENT, SAVINGS, FOREIGN, EXTRA, CREDIT }
 
     public UUID open(UUID owner, Kind kind, String name) {
         return open(owner, kind, name, "RUB");
@@ -39,6 +39,11 @@ public class WalletAccounts {
     public Optional<UUID> current(UUID owner) {
         return jdbc.sql("select id from bank_account where owner_id = ? and kind = 'CURRENT'")
                 .param(owner).query(UUID.class).optional();
+    }
+
+    public boolean isCredit(UUID id) {
+        return jdbc.sql("select exists(select 1 from bank_account where id=? and kind='CREDIT')")
+                .param(id).query(Boolean.class).single();
     }
 
     public boolean owns(UUID owner, UUID id) {

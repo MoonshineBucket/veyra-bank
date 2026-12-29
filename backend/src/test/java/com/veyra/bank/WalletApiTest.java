@@ -586,4 +586,201 @@ class WalletApiTest {
         }
         assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("79819.50");
     }
+
+    private JsonNode buy(String auth, String account, String merchant, String amount) throws Exception {
+        return body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"PURCHASE","accountId":"%s","category":"%s","amount":"%s"}
+                """.formatted(account, merchant, amount)));
+    }
+
+    @Test
+    void creditLineLimitsSpendingAndResetsGraceOnlyAfterFullPayment() throws Exception {
+        var auth = session("demo", null);
+        var key = UUID.randomUUID();
+        var issue = "{\"action\":\"CREDIT\"}";
+        var card = body(product(auth, key, issue)).path("id").asString();
+        assertThat(body(product(auth, key, issue)).path("id").asString()).isEqualTo(card);
+        product(auth, UUID.randomUUID(), issue).andExpect(status().isConflict());
+        var mine = accounts(auth);
+        assertThat(mine.at("/4/card/creditLimit").asString()).isEqualTo("50000.00");
+        assertThat(mine.at("/4/card/graceUntil").isNull()).isTrue();
+        for (String request : List.of(
+                "{\"kind\":\"TOP_UP\",\"accountId\":\"%s\",\"amount\":\"10\"}".formatted(card),
+                own(mine, "100").replace(id(mine, 0), card),
+                own(mine, "100").replace(id(mine, 1), card))) {
+            transfer(auth, UUID.randomUUID(), request).andExpect(status().isBadRequest());
+        }
+        buy(auth, card, "CAFE", "200.00");
+        var first = accounts(auth).at("/4/card/graceUntil").asString();
+        buy(auth, card, "GROCERIES", "49800");
+        var after = accounts(auth);
+        assertThat(after.at("/4/balance").asString()).isEqualTo("-50000.00");
+        assertThat(after.at("/4/card/graceUntil").asString()).isEqualTo(first);
+        assertThat(after.at("/0/balance").asString()).isEqualTo("80419.50");
+        var purchase = """
+                {"kind":"PURCHASE","accountId":"%s","amount":"0.01"}
+                """.formatted(card);
+        transfer(auth, UUID.randomUUID(), purchase).andExpect(jsonPath("$.error").value("credit_limit"));
+        var partial = """
+                {"action":"PAY_CARD","planId":"%s","amount":"10000"}
+                """.formatted(card);
+        product(session("demo", null), UUID.randomUUID(), partial).andExpect(status().isNotFound());
+        body(product(auth, UUID.randomUUID(), partial));
+        jdbc.sql("update payment_card set grace_until=now() - interval '1 minute' where account_id=?")
+                .param(UUID.fromString(card)).update();
+        transfer(auth, UUID.randomUUID(), purchase).andExpect(jsonPath("$.error").value("grace_expired"));
+        product(auth, UUID.randomUUID(), partial.replace("10000", "40001")).andExpect(status().isConflict());
+        body(product(auth, UUID.randomUUID(), partial.replace("10000", "40000")));
+        var paid = accounts(auth);
+        assertThat(paid.at("/4/card/graceUntil").isNull()).isTrue();
+        assertThat(paid.at("/4/balance").asString()).isEqualTo("0.00");
+        assertThat(paid.at("/0/balance").asString()).isEqualTo("30419.50");
+        buy(auth, card, "CAFE", "5");
+    }
+
+    @Test
+    void loansUseTheQuotedScheduleAndDoNotChargeAnInstallmentTwice() throws Exception {
+        var auth = session("demo", null);
+        var quote = body(mvc.perform(post("/api/v1/products/quote").header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":\"10000\",\"months\":3}")));
+        var payload = "{\"action\":\"LOAN\",\"amount\":\"10000\",\"months\":3}";
+        product(auth, UUID.randomUUID(), payload.replace("10000","999")).andExpect(status().isBadRequest());
+        var id = body(product(auth, UUID.randomUUID(), payload)).path("id").asString();
+        product(auth, UUID.randomUUID(), payload).andExpect(status().isConflict());
+        var loan = wallet(auth).path("loan");
+        assertThat(loan.path("schedule")).isEqualTo(quote.path("schedule"));
+        assertThat(loan.at("/schedule/0/interest").asString()).isEqualTo("150.00");
+        assertThat(loan.at("/schedule/2/remaining").asString()).isEqualTo("0.00");
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("90419.50");
+        for (int i = 1; i <= 3; i++) {
+            var cmd = """
+                    {"action":"PAY_LOAN","planId":"%s","installment":%s}
+                    """.formatted(id, i);
+            var key = UUID.randomUUID();
+            body(product(auth, key, cmd));
+            body(product(auth, key, cmd));
+            product(auth, UUID.randomUUID(), cmd).andExpect(status().isConflict());
+        }
+        assertThat(wallet(auth).path("loan").isNull()).isTrue();
+        assertThat(new java.math.BigDecimal(accounts(auth).at("/0/balance").asString()))
+                .isEqualByComparingTo(new java.math.BigDecimal("80419.50")
+                        .subtract(new java.math.BigDecimal(loan.path("interest").asString())));
+    }
+
+    @Test
+    void budgetsIncludeForeignCardsAndRejectOverspendWithoutAwardingPoints() throws Exception {
+        var auth = session("demo", null);
+        var w = wallet(auth);
+        var rub = id(w.path("accounts"), 0);
+        var usd = id(w.path("accounts"), 2);
+        String budget = """
+                {"month":"%s","category":"HEALTH","amount":"100.00"}
+                """.formatted(w.at("/cashback/month").asString());
+        update(auth, "budgets", budget).andExpect(status().isNoContent());
+        body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"TOP_UP","accountId":"%s","amount":"1"}
+                """.formatted(usd)));
+        buy(auth, usd, "HEALTH", "1.00");
+        buy(auth, rub, "HEALTH", "10");
+        transfer(auth, UUID.randomUUID(), """
+                {"kind":"PURCHASE","accountId":"%s","category":"HEALTH","amount":"0.01"}
+                """.formatted(rub)).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("budget_exceeded"));
+        var result = wallet(auth);
+        assertThat(result.at("/cashback/offers/4/spent").asString()).isEqualTo("100.00");
+        assertThat(result.path("rewards").asString()).isEqualTo("1.00");
+        update(auth, "budgets", budget.replace("\"100.00\"", "null")).andExpect(status().isNoContent());
+        buy(auth, rub, "HEALTH", "1");
+    }
+
+    @Test
+    void partnersRespectCustomerChoiceAndAnalyticsCountOnlyActualAccruals() throws Exception {
+        var auth = session("demo", null);
+        var w = wallet(auth);
+        var rub = id(w.path("accounts"), 0);
+        var month = w.at("/cashback/month").asString();
+        buy(auth, rub, "CAFE", "3000");
+        var activation = """
+                {"month":"%s","category":"CAFE"}
+                """.formatted(month);
+        assertThat(wallet(auth).at("/cashback/partners/0").asString()).isEqualTo("CAFE");
+        update(auth, "cashback/partner", activation.replace("CAFE","HEALTH")).andExpect(status().isConflict());
+        update(auth, "cashback/partner", activation).andExpect(status().isNoContent());
+        update(auth, "cashback/partner", activation).andExpect(status().isNoContent());
+        update(auth, "cashback/partner", activation.replace("CAFE","GROCERIES")).andExpect(status().isConflict());
+        update(auth, "cashback", """
+                {"month":"%s","categories":["CAFE"]}
+                """.formatted(month)).andExpect(status().isNoContent());
+        assertThat(buy(auth, rub, "CAFE", "120.49").path("cashback").asString()).isEqualTo("12.04");
+        body(product(auth, UUID.randomUUID(), "{\"action\":\"REDEEM\"}"));
+        var after = wallet(auth);
+        assertThat(after.at("/rewardsHistory/0/points").asString()).isEqualTo("42.04");
+        assertThat(after.path("rewards").asString()).isEqualTo("0.00");
+        assertThat(wallet(session("demo", null)).path("rewardsHistory").size()).isZero();
+    }
+
+    @Test
+    void parallelPurchasesOnDifferentCardsShareOneBudget() throws Exception {
+        var auth = session("demo", null);
+        var w = wallet(auth);
+        var card = body(product(auth, UUID.randomUUID(), "{\"action\":\"CREDIT\"}")).path("id").asString();
+        update(auth, "budgets", """
+                {"month":"%s","category":"HEALTH","amount":"100"}
+                """.formatted(w.at("/cashback/month").asString())).andExpect(status().isNoContent());
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = List.of(card, id(w.path("accounts"), 0)).stream().map(account -> pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return transfer(auth, UUID.randomUUID(), """
+                        {"kind":"PURCHASE","accountId":"%s","category":"HEALTH","amount":"70"}
+                        """.formatted(account)).andReturn().getResponse().getStatus();
+            })).toList();
+            assertThat(List.of(results.getFirst().get(15, TimeUnit.SECONDS), results.getLast().get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        var result = wallet(auth);
+        assertThat(result.at("/cashback/offers/4/spent").asString()).isEqualTo("70.00");
+        assertThat(result.at("/rewards").asString()).isEqualTo("0.70");
+        if (result.at("/accounts/4/balance").asString().equals("0.00"))
+            assertThat(result.at("/accounts/4/card/graceUntil").isNull()).isTrue();
+    }
+
+    @Test
+    void failedInstallmentDoesNotAdvanceTheSchedule() throws Exception {
+        var auth = session("demo", null);
+        var id = body(product(auth, UUID.randomUUID(), """
+                {"action":"LOAN","amount":"10000","months":3}
+                """)).path("id").asString();
+        body(transfer(auth, UUID.randomUUID(), own(accounts(auth), "90419.50")));
+        var command = """
+                {"action":"PAY_LOAN","planId":"%s","installment":1}
+                """.formatted(id);
+        var key = UUID.randomUUID();
+        product(auth, key, command).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("insufficient_funds"));
+        assertThat(wallet(auth).at("/loan/paid").asInt()).isZero();
+        body(transfer(auth, UUID.randomUUID(), """
+                {"kind":"TOP_UP","accountId":"%s","amount":"4000"}
+                """.formatted(id(accounts(auth), 0))));
+        body(product(auth, key, command));
+        assertThat(wallet(auth).at("/loan/paid").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void cashbackSeriesContainsTheCurrentAndPreviousElevenCalendarMonths() throws Exception {
+        var auth = session("demo", null);
+        var card = id(accounts(auth), 0);
+        for (int months : List.of(11, 12)) {
+            var receipt = buy(auth, card, "CAFE", "100.00");
+            jdbc.sql("""
+                    update ledger_transfer set booked_at=(date_trunc('month',now() at time zone 'UTC')
+                    - make_interval(months => ?)) at time zone 'UTC' where id=?
+                    """).params(months, UUID.fromString(receipt.path("id").asString())).update();
+        }
+        buy(auth, card, "CAFE", "300.00");
+        var result = wallet(auth);
+        assertThat(result.path("rewardsHistory").size()).isEqualTo(2);
+        assertThat(result.at("/rewardsHistory/0/points").asString()).isEqualTo("1.00");
+        assertThat(result.at("/rewardsHistory/1/points").asString()).isEqualTo("3.00");
+        assertThat(result.path("rewards").asString()).isEqualTo("5.00");
+    }
 }

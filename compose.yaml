@@ -14,7 +14,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/veyra_demo
     volumes:
       - push-data:/var/lib/veyra
-      - ./backend/target/veyra-bank-0.5.0-SNAPSHOT.jar:/app/veyra.jar:ro
+      - ./backend/target/veyra-bank-0.6.0-SNAPSHOT.jar:/app/veyra.jar:ro
     command: ["java", "-jar", "/app/veyra.jar"]
     ports:
       - "127.0.0.1:8090:8090"

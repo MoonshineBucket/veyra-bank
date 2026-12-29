@@ -19,7 +19,8 @@ public class Cards {
     }
 
     private static final String CARD_FOR_ACCOUNT = """
-            select id, account_id, last_four, frozen, design, daily_limit::text as daily_limit
+            select id, account_id, last_four, frozen, design, daily_limit::text as daily_limit,
+                   credit_limit::text as credit_limit, grace_until, coalesce(grace_until <= now(),false) as overdue
             from payment_card where account_id = ?
             """;
 
@@ -29,6 +30,21 @@ public class Cards {
 
     public Card lockForPayment(UUID account) {
         return jdbc.sql(CARD_FOR_ACCOUNT + " for update").param(account).query(Card.class).single();
+    }
+
+    public void enableCredit(UUID account) {
+        jdbc.sql("update payment_card set credit_limit=50000 where account_id=?").param(account).update();
+    }
+
+    public void beginGrace(UUID account) {
+        jdbc.sql("""
+                update payment_card set grace_until=now()+interval '1320 hours'
+                where account_id=? and credit_limit is not null and grace_until is null
+                """).param(account).update();
+    }
+
+    public void clearGrace(UUID account) {
+        jdbc.sql("update payment_card set grace_until=null where account_id=?").param(account).update();
     }
 
     public void limit(UUID account, BigDecimal limit) {

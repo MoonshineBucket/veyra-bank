@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.security.Principal;
 import java.util.UUID;
 
@@ -24,9 +25,17 @@ class ProductController {
         return new Result(service.apply(UUID.fromString(principal.getName()), key, command));
     }
 
-    enum Action { ISSUE, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM }
+    enum Action { ISSUE, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM, CREDIT, PAY_CARD, LOAN, PAY_LOAN }
     record Command(@NotNull Action action, UUID planId, @Size(max = 40) String title,
                    @Pattern(regexp = "[0-9]{1,7}([.][0-9]{1,2})?") String amount,
-                   String currency, Card.Design design) {}
+                   String currency, Card.Design design, Integer months, Integer installment) {}
+    record Quote(@NotNull @Pattern(regexp = "[0-9]{1,6}([.][0-9]{1,2})?") String amount,
+                 @NotNull Integer months) {}
+
+    @PostMapping("/api/v1/products/quote")
+    Loans.Loan quote(@Valid @RequestBody Quote request) {
+        return Loans.quote(new BigDecimal(request.amount()), request.months());
+    }
+
     record Result(UUID id) {}
 }

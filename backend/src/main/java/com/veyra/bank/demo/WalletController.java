@@ -10,6 +10,8 @@ import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Exchange;
 import com.veyra.bank.ledger.Expenses;
 import com.veyra.bank.ledger.Ledger;
+import com.veyra.bank.ledger.Insights;
+import com.veyra.bank.products.Loans;
 import com.veyra.bank.live.WalletChanged;
 import com.veyra.bank.notifications.Devices;
 import com.veyra.bank.notifications.Inbox;
@@ -59,6 +61,8 @@ class WalletController {
     private final Schedules schedules;
     private final Templates templates;
     private final Expenses expenses;
+    private final Insights insights;
+    private final Loans loans;
     private final ApplicationEventPublisher events;
 
     @GetMapping("/wallet")
@@ -68,7 +72,8 @@ class WalletController {
         var details = accounts.forOwner(owner).stream().map(this::details).toList();
         return new Wallet(true, customers.get(owner), details, Exchange.RATES,
                 bookings.rewards(owner).toPlainString(), plans.active(owner), templates.list(owner),
-                inbox.latest(owner), devices.status(principal), cashback.program(owner), schedules.list(owner));
+                inbox.latest(owner), devices.status(principal), cashback.program(owner), schedules.list(owner),
+                loans.active(owner), insights.rewards(owner));
     }
 
     private Details details(Account account) {
@@ -119,5 +124,5 @@ class WalletController {
     record Wallet(boolean demo, Customer customer, List<Details> accounts, Map<String, Integer> rates,
                   String rewards, List<Plan> plans, List<Templates.Saved> templates,
                   List<Inbox.Notice> notices, Devices.Status push, Cashback.Program cashback,
-                  List<Schedules.Plan> schedules) {}
+                  List<Schedules.Plan> schedules, Loans.Loan loan, List<Insights.Earned> rewardsHistory) {}
 }
