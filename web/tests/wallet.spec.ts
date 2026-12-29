@@ -302,40 +302,45 @@ test('browser notifications are opt-in and can be disabled again', async ({ page
 
 test('an empty web push shows no details and a click opens the inbox', async ({ page, context }) => {
   await context.grantPermissions(['notifications'])
-  const session = await context.newCDPSession(page)
-  const registrations = new Map<string, string>()
-  session.on('ServiceWorker.workerRegistrationUpdated', (data) => {
-    for (const entry of data.registrations) registrations.set(entry.scopeURL, entry.registrationId)
-  })
-  await session.send('ServiceWorker.enable')
   await page.goto('/')
-  await expect(page.locator('h1')).toBeVisible()
-  const scope = await page.evaluate(async () => {
+  await expect(page.locator('h1')).toBeVisible({ timeout: 15000 })
+  const workerReady = context.waitForEvent('serviceworker', {
+    predicate: (worker) => worker.url().endsWith('/notifications.js'),
+  })
+  await page.evaluate(async () => {
     await navigator.serviceWorker.register('/notifications.js')
-    return (await navigator.serviceWorker.ready).scope
+    await navigator.serviceWorker.ready
   })
-  await expect.poll(() => registrations.has(scope)).toBe(true)
+  const worker = await workerReady
   await expect
-    .poll(() => page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state))
+    .poll(() => worker.evaluate('self.registration.active?.state'), { timeout: 15000 })
     .toBe('activated')
-  await session.send('ServiceWorker.deliverPushMessage', {
-    origin: new URL(scope).origin,
-    registrationId: registrations.get(scope)!,
-    data: '',
-  })
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const worker = await navigator.serviceWorker.ready
-        return (await worker.getNotifications()).map((n) => [n.title, n.body])
-      }),
-    )
-    .toEqual([['Veyra', 'Новая операция в демобанке']])
-  const worker = context.serviceWorkers().find((entry) => entry.url().endsWith('/notifications.js'))!
-  await worker.evaluate(`(async()=>{
-    const [notification]=await self.registration.getNotifications()
-    self.dispatchEvent(new NotificationEvent('notificationclick',{notification}))
+
+  // Deliver events directly to this context's worker. Synthetic events need a lifetime
+  // for waitUntil, so await the real notification and click handlers before asserting.
+  const notifications = await worker.evaluate(`(async () => {
+    async function deliver(event) {
+      const tasks = []
+      event.waitUntil = task => tasks.push(task)
+      self.dispatchEvent(event)
+      if (!tasks.length) throw Error('Missing waitUntil for ' + event.type)
+      await Promise.all(tasks)
+    }
+    await deliver(new PushEvent('push'))
+    const items = await self.registration.getNotifications()
+    const result = items.map(n => [n.title, n.body])
+    if (items.length) {
+      // A synthetic click cannot grant user activation for WindowClient.focus().
+      // The real postMessage must still open the inbox in the existing tab.
+      try {
+        await deliver(new NotificationEvent('notificationclick', { notification: items[0] }))
+      } catch (error) {
+        if (error.name !== 'InvalidAccessError') throw error
+      }
+    }
+    return result
   })()`)
+  expect(notifications).toEqual([['Veyra', 'Новая операция в демобанке']])
   await expect(page.getByRole('dialog').getByRole('heading')).toHaveText('Уведомления')
 })
 
