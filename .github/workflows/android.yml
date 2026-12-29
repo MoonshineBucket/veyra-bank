@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: apk-${{ github.ref }}
@@ -20,16 +21,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Reuse the same signed APK for test-only changes
+        id: previous
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh run list --workflow android.yml --branch master --event push --limit 8 \
+            --json databaseId,headSha,status --jq '.[] | select(.status=="completed") | [.databaseId,.headSha] | @tsv' | head -1)
+          if [[ -z "$previous" ]]; then exit 0; fi
+          read -r run sha <<< "$previous"
+          if ! git diff --quiet "$sha" HEAD -- mobile packages/api-client package.json pnpm-lock.yaml pnpm-workspace.yaml scripts/build-apk.sh; then exit 0; fi
+          if gh run download "$run" -n "veyra-android-$sha" -D dist; then
+            (cd dist && sha256sum -c veyra-demo.apk.sha256)
+            echo "Reusing verified APK from run $run at $sha"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.previous.outputs.found != 'true'
         with:
           node-version: '24'
       - uses: actions/setup-java@v4
+        if: steps.previous.outputs.found != 'true'
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
           cache-dependency-path: pnpm-lock.yaml
       - name: Build and verify signed APK
+        if: steps.previous.outputs.found != 'true'
         run: |
           npm install --global "$(node -p "require('./package.json').packageManager")"
           pnpm install --frozen-lockfile
@@ -62,6 +83,14 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: python3 scripts/test-apk.py
+      - name: Save emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: veyra-emulator-${{ github.sha }}
+          path: dist/screens/*.png
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Stop demo services
         if: always()
         run: docker compose --profile demo down
