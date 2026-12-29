@@ -24,11 +24,18 @@ import { listen } from './push'
 import { Personal, Analytics } from './Personal'
 import { Products, tones, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
+import { Finance, Settled } from './Finance'
 import { Appearance, useTheme } from './Appearance'
 import { LockGate, LockSettings, useSecurity } from './Lock'
 import { Calendar, QR, exportPDF } from './Payments'
 import {
   activeRate,
+  available,
+  budgetWarning,
+  debt,
+  financeLabels,
+  type FinanceScreen,
+  type Receipt,
   points,
   previewPoints,
   frequencies,
@@ -61,6 +68,8 @@ const base =
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
 type Screen =
+  | FinanceScreen
+  | 'settled'
   | 'qr'
   | 'schedules'
   | 'security'
@@ -119,6 +128,7 @@ function WalletApp() {
   const security = useSecurity()
   const { light, toggle } = useTheme()
   const s = appStyles(light)
+  const [settled, showReceipt] = useState<{ result: Receipt; title: string; amount: string }>()
   const [purchase, choose] = useState('')
   const [planMode, plan] = useState(false)
   const [when, setWhen] = useState(localDate().replace('T', ' '))
@@ -191,7 +201,14 @@ function WalletApp() {
   const rate = pending?.order.expectedRate ?? (wallet ? activeRate(wallet.cashback, purchase) : 1)
   const quote = wallet ? previewPoints(amount, currency, wallet.rates, rate) : '0.00'
 
+  const budget =
+    wallet && page === 'PURCHASE'
+      ? budgetWarning(wallet.cashback, purchase, amount, currency, wallet.rates)
+      : undefined
   function open(next?: Screen) {
+    if (account?.card.creditLimit && (next === 'OWN' || next === 'USER' || next === 'EXCHANGE'))
+      select(0)
+    if (next !== 'settled') showReceipt(undefined)
     setPage(next)
     choose('')
     plan(false)
@@ -333,23 +350,20 @@ function WalletApp() {
       Alert.alert('Перевод запланирован', when)
     } else {
       const result = await bank.transfer(pending.order, pending.id).catch(async (e) => {
-        if (e instanceof ApiError && e.code === 'cashback_changed') {
+        if (e instanceof ApiError && (e.code === 'cashback_changed' || e.code === 'budget_exceeded')) {
           confirm(undefined)
           await refresh()
         }
         throw e
       })
-      Alert.alert(
-        'Готово',
-        titles[pending.order.kind] +
-          ' · ' +
-          money(pending.order.amount, false, currency) +
-          (result.cashback != null ? '\nНачислено ' + points(result.cashback) : ''),
-        [
-          { text: 'Готово' },
-          { text: 'Чек PDF', onPress: () => exportPDF(base, token!, account.account.id, result.id) },
-        ],
-      )
+      showReceipt({
+        result,
+        title: titles[pending.order.kind],
+        amount: money(pending.order.amount, false, currency),
+      })
+      open('settled')
+      await refresh()
+      return
     }
     open()
     await refresh()
@@ -401,6 +415,32 @@ function WalletApp() {
         </>
       )
     if (!account || !other || !wallet) return null
+    if (screen === 'settled')
+      return settled ? (
+        <>
+          <Settled title={settled.title} amount={settled.amount} earned={settled.result.cashback} />
+          <Button
+            label="Чек PDF"
+            onPress={() => exportPDF(base, token!, account.account.id, settled.result.id)}
+          />
+        </>
+      ) : null
+    if (screen === 'credit' || screen === 'budgets' || screen === 'partners' || screen === 'earnings')
+      return (
+        <Finance
+          screen={screen}
+          bank={bank}
+          wallet={wallet}
+          hidden={hidden}
+          busy={busy}
+          run={perform}
+          refresh={refresh}
+          close={(i) => {
+            if (i != null && i >= 0) select(i)
+            open()
+          }}
+        />
+      )
     if (screen === 'security') return <LockSettings done={() => open()} />
     if (screen === 'qr')
       return (
@@ -408,7 +448,7 @@ function WalletApp() {
           username={wallet.customer.username}
           login={() => open('login')}
           pay={(code) => {
-            if (currency !== 'RUB') select(0)
+            if (currency !== 'RUB' || account.card.creditLimit) select(0)
             open('USER')
             setUsername(code.username)
             setAmount(code.amount ?? '')
@@ -427,7 +467,7 @@ function WalletApp() {
             })
           }
           create={() => {
-            if (currency !== 'RUB') select(0)
+            if (currency !== 'RUB' || account.card.creditLimit) select(0)
             open('OWN')
             plan(true)
           }}
@@ -646,6 +686,12 @@ function WalletApp() {
                 Кешбэк · {rate}% {points(quote)}
               </Text>
             )}
+            {budget && (
+              <Text style={budget.exceeds ? s.error : s.secondary}>
+                {budget.exceeds ? 'Бюджет превышен' : 'Остаток бюджета'} · {budget.title} ·{' '}
+                {hidden ? '••••' : money(budget.left)}
+              </Text>
+            )}
             {planMode &&
               (pending ? (
                 <Text style={s.bold}>
@@ -667,7 +713,7 @@ function WalletApp() {
               ))}
             <Button
               main
-              disabled={busy}
+              disabled={busy || budget?.exceeds}
               label={saving ? 'Сохранить шаблон' : pending ? 'Подтвердить' : 'Продолжить'}
               onPress={() => perform(() => send(screen))}
             />
@@ -796,13 +842,16 @@ function WalletApp() {
                   style={s.card}
                 >
                   <View style={s.row}>
-                    <Text style={[s.bold, { color: 'white' }]}>Veyra · {currency}</Text>
+                    <Text style={[s.bold, { color: 'white' }]}>
+                      Veyra · {currency}
+                      {account.card.creditLimit ? ' · доступно' : ''}
+                    </Text>
                     <Pressable onPress={() => hide(!hidden)}>
                       <Text style={[s.bold, { color: 'white' }]}>{hidden ? 'Показать' : 'Скрыть'}</Text>
                     </Pressable>
                   </View>
                   <Text style={s.amount} adjustsFontSizeToFit numberOfLines={1}>
-                    {hidden ? '•••• ' + symbols[currency] : money(account.balance, false, currency)}
+                    {hidden ? '•••• ' + symbols[currency] : money(available(account), false, currency)}
                   </Text>
                   <View style={s.row}>
                     <Text style={[s.bold, { color: 'white' }]}>
@@ -830,15 +879,32 @@ function WalletApp() {
                   </Pressable>
                 ))}
               </View>
-              <Button main label="Перевести" onPress={() => open('OWN')} />
-              <View style={s.row}>
-                <View style={s.fill}>
-                  <Button label="Пополнить" onPress={() => open('TOP_UP')} />
-                </View>
-                <View style={s.fill}>
-                  <Button label="Оплатить" onPress={() => open('PURCHASE')} />
-                </View>
-              </View>
+              {account.card.creditLimit ? (
+                <>
+                  <Text style={s.secondary}>
+                    Долг · {hidden ? '••••' : money(debt(account))}{' '}
+                    {account.card.overdue
+                      ? ' · Срок истёк'
+                      : account.card.graceUntil
+                        ? ' · До ' + new Date(account.card.graceUntil).toLocaleDateString('ru-RU')
+                        : ' · 55 дней без %'}
+                  </Text>
+                  <Button label="Долг и платежи" onPress={() => open('credit')} />
+                  <Button main label="Оплатить" onPress={() => open('PURCHASE')} />
+                </>
+              ) : (
+                <>
+                  <Button main label="Перевести" onPress={() => open('OWN')} />
+                  <View style={s.row}>
+                    <View style={s.fill}>
+                      <Button label="Пополнить" onPress={() => open('TOP_UP')} />
+                    </View>
+                    <View style={s.fill}>
+                      <Button label="Оплатить" onPress={() => open('PURCHASE')} />
+                    </View>
+                  </View>
+                </>
+              )}
               <View style={[s.row, { flexWrap: 'wrap' }]}>
                 <Pressable accessibilityRole="button" onPress={() => open('EXCHANGE')}>
                   <Text style={s.tab}>Обмен валют</Text>
@@ -865,6 +931,20 @@ function WalletApp() {
                 <View style={s.fill}>
                   <Button label="По расписанию" onPress={() => open('schedules')} />
                 </View>
+              </View>
+              <View style={[s.row, { flexWrap: 'wrap' }]}>
+                {(Object.keys(financeLabels) as FinanceScreen[]).map((k) => (
+                  <Pressable
+                    key={k}
+                    accessibilityRole="button"
+                    onPress={() => open(k)}
+                    style={{ width: '48%' }}
+                  >
+                    <Text style={[s.tab, { textAlign: 'center', paddingVertical: 6 }]}>
+                      {financeLabels[k]}
+                    </Text>
+                  </Pressable>
+                ))}
               </View>
               <Text style={s.heading}>Последние операции</Text>
               <Pressable

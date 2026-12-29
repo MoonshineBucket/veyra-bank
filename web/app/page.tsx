@@ -2,9 +2,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PdfButton } from './pdf'
 import { QR, Calendar } from './payments'
-import { points, type PayCode } from '@veyra/api-client'
+import { Finance, FinanceLinks } from './finance'
+import { available, debt, type FinanceScreen, points, type PayCode } from '@veyra/api-client'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Landmark,
   QrCode,
   CalendarDays,
   Sun,
@@ -51,6 +53,7 @@ import { Inbox, Preferences, Templates } from './personal'
 import { category, date, List, Spending, Analytics } from './operations'
 
 type Panel =
+  | FinanceScreen
   | 'qr'
   | 'schedules'
   | 'preferences'
@@ -160,6 +163,8 @@ function Dashboard() {
     return () => navigator.serviceWorker?.removeEventListener('message', clicked)
   }, [owner, refetch])
   function open(p: Panel | null) {
+    if ((p === 'OWN' || p === 'USER' || p === 'EXCHANGE') && wallet?.accounts[index]?.card.creditLimit)
+      show(0)
     scan(undefined)
     plan(false)
     preset(undefined)
@@ -205,7 +210,8 @@ function Dashboard() {
   const currency = current.account.currency
   const move = (step: number) => show((i) => adjacent(i, step, accounts.length))
   const guest = !customer.username
-  const [major, minor] = money(current.balance, false, currency).split(',')
+  const credit = current.card.creditLimit != null
+  const [major, minor] = money(available(current), false, currency).split(',')
   const select = (next: number) => {
     show(next)
     close()
@@ -295,6 +301,7 @@ function Dashboard() {
           <div className="balance">
             <button className="account-name" onClick={() => open('accounts')}>
               {current.account.name}
+              {credit && ' · доступно'}
               <ChevronDown size={20} />
             </button>
             <div className="amount" aria-live="polite">
@@ -317,29 +324,49 @@ function Dashboard() {
               </button>
             </div>
             <div className="actions">
-              <button className="primary" onClick={() => open('OWN')}>
-                <ArrowUpRight />
-                Перевести
-              </button>
-              <button className="secondary" onClick={() => open('TOP_UP')}>
-                <Plus />
-                Пополнить
-              </button>
+              {credit ? (
+                <button className="primary" onClick={() => open('credit')}>
+                  <Landmark />
+                  Долг и платежи
+                </button>
+              ) : (
+                <>
+                  <button className="primary" onClick={() => open('OWN')}>
+                    <ArrowUpRight />
+                    Перевести
+                  </button>
+                  <button className="secondary" onClick={() => open('TOP_UP')}>
+                    <Plus />
+                    Пополнить
+                  </button>
+                </>
+              )}
               <button className="secondary" onClick={() => open('PURCHASE')}>
                 <CreditCard />
                 Оплатить
               </button>
             </div>
-            <div className="utilities">
-              <button onClick={() => open('qr')}>
-                <QrCode size={17} />
-                Оплата по QR
+            {credit ? (
+              <button className="credit-summary" onClick={() => open('credit')}>
+                Долг · {hidden ? '••••' : money(debt(current))}{' '}
+                {current.card.overdue
+                  ? ' · Срок истёк'
+                  : current.card.graceUntil
+                    ? ' · До ' + new Date(current.card.graceUntil).toLocaleDateString('ru-RU')
+                    : ' · 55 дней без %'}
               </button>
-              <button onClick={() => open('schedules')}>
-                <CalendarDays size={17} />
-                По расписанию
-              </button>
-            </div>
+            ) : (
+              <div className="utilities">
+                <button onClick={() => open('qr')}>
+                  <QrCode size={17} />
+                  Оплата по QR
+                </button>
+                <button onClick={() => open('schedules')}>
+                  <CalendarDays size={17} />
+                  По расписанию
+                </button>
+              </div>
+            )}
           </div>
           <div className="carousel">
             <button className="arrow" aria-label="Предыдущая карта" onClick={() => move(-1)}>
@@ -405,12 +432,18 @@ function Dashboard() {
               Кешбэк
               <small>
                 {hidden ? '••••' : points(wallet.rewards, false)} · до{' '}
-                {Math.max(...wallet.cashback.offers.map((o) => o.rate))}%
+                {Math.max(
+                  ...wallet.cashback.offers.map(
+                    (o) => o.rate + (o.id === wallet.cashback.partner ? wallet.cashback.boost : 0),
+                  ),
+                )}
+                %
               </small>
             </span>
             <ChevronRight />
           </button>
         </div>
+        <FinanceLinks open={open} />
         <div className="grid">
           <section className="panel recent">
             <div className="panel-head">
@@ -436,9 +469,18 @@ function Dashboard() {
       {panel && (
         <Modal
           key={panel}
-          wide={panel === 'rewards' || panel === 'history' || panel === 'analytics'}
+          wide={
+            ['credit', 'budgets', 'partners', 'earnings'].includes(panel) ||
+            panel === 'rewards' ||
+            panel === 'history' ||
+            panel === 'analytics'
+          }
           close={close}
         >
+          {(panel === 'credit' ||
+            panel === 'budgets' ||
+            panel === 'partners' ||
+            panel === 'earnings') && <Finance screen={panel} {...base} refresh={refresh} />}
           {action && (
             <ActionForm
               program={wallet.cashback}
@@ -463,7 +505,7 @@ function Dashboard() {
               username={customer.username}
               login={() => open('auth')}
               pay={(code) => {
-                if (currency !== 'RUB') show(0)
+                if (currency !== 'RUB' || credit) show(0)
                 open('USER')
                 scan(code)
               }}
@@ -475,7 +517,7 @@ function Dashboard() {
               hidden={hidden}
               refresh={refresh}
               create={() => {
-                if (currency !== 'RUB') show(0)
+                if (currency !== 'RUB' || credit) show(0)
                 open('OWN')
                 plan(true)
               }}
@@ -505,8 +547,8 @@ function Dashboard() {
                 create(true)
               }}
               use={(t) => {
-                show(accounts.findIndex((a) => a.account.id === t.accountId))
                 open(t.kind)
+                show(accounts.findIndex((a) => a.account.id === t.accountId))
                 preset(t)
               }}
             />
@@ -537,7 +579,7 @@ function Dashboard() {
                       •••• {a.card.lastFour} · {a.account.currency}
                     </small>
                   </span>
-                  <b>{hidden ? '••••' : money(a.balance, false, a.account.currency)}</b>
+                  <b>{hidden ? '••••' : money(available(a), false, a.account.currency)}</b>
                 </button>
               ))}
             </>

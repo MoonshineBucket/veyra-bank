@@ -3,7 +3,7 @@
     "name": "Veyra",
     "slug": "veyra-bank",
     "platforms": ["android", "ios"],
-    "version": "0.5.0",
+    "version": "0.6.0",
     "userInterfaceStyle": "automatic",
     "orientation": "portrait",
     "plugins": [

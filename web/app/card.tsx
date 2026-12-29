@@ -196,7 +196,9 @@ export function BankCard({
       <span className="card-number">
         •••• <b>{hidden ? '••••' : details.card.lastFour}</b>
       </span>
-      <span className="card-label">{details.account.currency} · DEBIT</span>
+      <span className="card-label">
+        {details.account.currency} · {details.card.creditLimit ? 'CREDIT' : 'DEBIT'}
+      </span>
       {details.card.frozen && (
         <span className="frost">
           <Snowflake />

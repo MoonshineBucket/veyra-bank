@@ -1,6 +1,54 @@
 import qrcode from 'qrcode-generator'
-export type Offer = { id: string; title: string; merchant: string; rate: number; selected: boolean }
-export type Program = { month: string; base: number; maximum: number; offers: Offer[] }
+export type Offer = {
+  id: string
+  title: string
+  merchant: string
+  rate: number
+  selected: boolean
+  spent: string
+  budget: string | null
+}
+export type Program = {
+  month: string
+  base: number
+  maximum: number
+  offers: Offer[]
+  partners: string[]
+  partner: string | null
+  boost: number
+}
+export type Payment = {
+  number: number
+  due: string
+  amount: string
+  interest: string
+  remaining: string
+}
+export type Loan = {
+  id: string | null
+  principal: string
+  months: number
+  annualRate: number
+  paid: number
+  total: string
+  interest: string
+  schedule: Payment[]
+}
+export type FinanceScreen = 'credit' | 'budgets' | 'partners' | 'earnings'
+export const financeLabels = {
+  credit: 'Кредиты',
+  budgets: 'Бюджеты',
+  partners: 'Предложения',
+  earnings: 'Динамика баллов',
+} as const
+export const loanTerms = [3, 6, 12, 24]
+export const dayText = (date: string) =>
+  new Date(date).toLocaleDateString('ru-RU', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
 export type Receipt = { id: string; cashback: string | null; rate: number | null }
 export const frequencies = { ONCE: 'Один раз', WEEKLY: 'Еженедельно', MONTHLY: 'Ежемесячно' } as const
 export type Frequency = keyof typeof frequencies
@@ -47,6 +95,10 @@ export type Product =
   | { action: 'SAVE'; planId: string; amount: string }
   | { action: 'CLOSE'; planId: string }
   | { action: 'REDEEM' }
+  | { action: 'CREDIT' }
+  | { action: 'PAY_CARD'; planId: string; amount: string }
+  | { action: 'LOAN'; amount: string; months: number }
+  | { action: 'PAY_LOAN'; planId: string; installment: number }
 export type Details = {
   account: { id: string; name: string; currency: Currency }
   card: {
@@ -56,6 +108,9 @@ export type Details = {
     frozen: boolean
     design: Design
     dailyLimit: string | null
+    creditLimit: string | null
+    graceUntil: string | null
+    overdue: boolean
   }
   balance: string
   spentToday: string
@@ -78,6 +133,8 @@ export type Template = Omit<Order, 'kind'> & {
   title: string
 }
 export type Wallet = {
+  loan: Loan | null
+  rewardsHistory: { day: string; merchant: string; points: string }[]
   cashback: Program
   schedules: Schedule[]
   templates: Template[]
@@ -110,6 +167,16 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  budget_exceeded: 'Покупка превышает бюджет категории. Измените сумму или бюджет.',
+  credit_active: 'У вас уже есть кредитная карта',
+  credit_only: 'Кредитная карта предназначена только для покупок',
+  grace_expired: 'Льготный период закончился. Сначала погасите долг.',
+  credit_limit: 'Не хватает доступного кредитного лимита',
+  overpayment: 'Взнос превышает текущий долг',
+  loan_active: 'Сначала погасите действующий кредит',
+  loan_terms: 'Укажите сумму от 1 000 до 500 000 ₽ и выберите срок',
+  loan_changed: 'График изменился. Обновите данные и проверьте следующий платёж.',
+  partner_changed: 'Набор акций изменился. Проверьте доступные предложения.',
   cashback_changed: 'Ставка изменилась. Проверьте кешбэк и подтвердите заново.',
   invalid_date: 'Выберите будущее время в пределах двух лет',
   schedule_limit: 'Можно запланировать до 20 переводов',
@@ -184,6 +251,12 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    quote: (amount: string, months: number) =>
+      send<Loan>('/products/quote', 'POST', { amount: positive(amount), months }),
+    budget: (month: string, category: string, amount: string | null) =>
+      send<void>('/budgets', 'PUT', { month, category, amount }),
+    partner: (month: string, category: string) =>
+      send<void>('/cashback/partner', 'PUT', { month, category }),
     cashback: (month: string, categories: string[]) =>
       send<void>('/cashback', 'PUT', { month, categories }),
     schedule: (order: Order, firstDue: string, frequency: Frequency, key: string) =>
@@ -236,7 +309,7 @@ export function positive(value: string) {
 
 export function destinationsFor(accounts: Details[], source: Details, exchange: boolean) {
   const same = (d: Details) => d.account.currency === source.account.currency
-  const other = accounts.filter((d) => d.account.id !== source.account.id)
+  const other = accounts.filter((d) => !d.card.creditLimit && d.account.id !== source.account.id)
   const foreign = other.filter((d) => !same(d))
   return exchange ? foreign : [...other.filter(same), ...foreign]
 }
@@ -253,7 +326,12 @@ export function prepare(
   const minor = Number(amount.replace('.', ''))
   if (kind === 'EXCHANGE' && from.account.currency === other.account.currency)
     throw new ApiError(400, 'invalid_recipient')
-  if (!template && kind !== 'TOP_UP' && minor > Number(from.balance.replace('.', '')))
+  if (from.card.creditLimit) {
+    if (kind !== 'PURCHASE') throw new ApiError(400, 'credit_only')
+    if (from.card.overdue) throw new ApiError(409, 'grace_expired')
+    if (minor > cents(available(from))) throw new ApiError(409, 'credit_limit')
+  }
+  if (!template && kind !== 'TOP_UP' && minor > cents(available(from)))
     throw new ApiError(409, 'insufficient_funds')
   if (kind === 'PURCHASE' && from.card.frozen) throw new ApiError(409, 'card_frozen')
   if (kind === 'USER' && !/^[a-z][a-z0-9_]{2,23}$/i.test(recipient.trim()))
@@ -418,7 +496,8 @@ export function previewPoints(value: string, currency: Currency, rates: Wallet['
   }
 }
 export const activeRate = (program: Program, id: string) =>
-  program.offers.find((o) => o.id === id && o.selected)?.rate ?? program.base
+  (program.offers.find((o) => o.id === id && o.selected)?.rate ?? program.base) +
+  (program.partner === id ? program.boost : 0)
 export function makeCode(username: string, value: string) {
   const amount = value.trim() ? positive(value) : undefined
   const data = 'veyra://pay/' + username + (amount ? '?amount=' + amount : '')
@@ -454,4 +533,80 @@ export function localDate(date = new Date(Date.now() + 86400000)) {
 }
 export function pdfPath(accountId: string, id?: string) {
   return '/accounts/' + accountId + (id ? '/receipts/' + id : '/statement')
+}
+
+const cents = (value: string) => Number(value.replace('.', ''))
+const decimal = (n: number) => (n / 100).toFixed(2)
+export function available(d: Details) {
+  return d.card.creditLimit ? decimal(cents(d.card.creditLimit) + cents(d.balance)) : d.balance
+}
+export const debt = (d: Details) => decimal(Math.max(0, -cents(d.balance)))
+export function budgetInfo(o: Offer) {
+  const used = cents(o.spent),
+    cap = o.budget ? cents(o.budget) : 0
+  return {
+    left: decimal(Math.max(0, cap - used)),
+    percent: cap ? Math.min(100, Math.round((used * 100) / cap)) : 0,
+  }
+}
+export const partnerOffers = (p: Program) =>
+  (p.partner ? [p.partner] : p.partners).map((id) => p.offers.find((o) => o.id === id)!)
+export function budgetWarning(
+  program: Program,
+  merchant: string,
+  value: string,
+  currency: Currency,
+  rates: Wallet['rates'],
+) {
+  const offer = program.offers.find((o) => o.id === (merchant || 'SHOPPING'))
+  if (!offer?.budget) return
+  const { left } = budgetInfo(offer)
+  try {
+    const exceeds = cents(positive(value)) * rates[currency] > cents(left)
+    return { exceeds, left, title: offer.title }
+  } catch {
+    return { exceeds: false, left, title: offer.title }
+  }
+}
+
+// Group settled credits by UTC day for the current month or by month for the last year.
+export function rewardStats(wallet: Wallet, yearly: boolean) {
+  const { month, offers } = wallet.cashback
+  const [year, m] = month.split('-').map(Number)
+  const count = yearly ? 12 : new Date(Date.UTC(year, m, 0)).getUTCDate()
+  const series = Array.from({ length: count }, (_, i) => {
+    const d = new Date(Date.UTC(year, yearly ? m - 12 + i : m - 1, yearly ? 1 : i + 1))
+    return {
+      key: d.toISOString().slice(0, yearly ? 7 : 10),
+      label: d.toLocaleDateString('ru-RU', {
+        month: 'short',
+        timeZone: 'UTC',
+        ...(yearly ? { year: 'numeric' } : { day: 'numeric' }),
+      }),
+      sum: 0,
+    }
+  })
+  const groups = new Map<string, number>()
+  let total = 0
+  for (const entry of wallet.rewardsHistory) {
+    const bucket = series.find((b) => entry.day.startsWith(b.key))
+    if (!bucket) continue
+    const n = cents(entry.points)
+    bucket.sum += n
+    total += n
+    const title = offers.find((o) => o.merchant === entry.merchant)?.title ?? 'Другие покупки'
+    groups.set(title, (groups.get(title) ?? 0) + n)
+  }
+  const max = Math.max(...series.map((b) => b.sum), 1)
+  return {
+    total: decimal(total),
+    series: series.map((b) => ({
+      label: b.label,
+      amount: decimal(b.sum),
+      height: Math.round((b.sum / max) * 100),
+    })),
+    groups: [...groups]
+      .sort((a, b) => b[1] - a[1])
+      .map(([title, n]) => ({ title, amount: decimal(n), percent: Math.round((n / total) * 100) })),
+  }
 }

@@ -32,6 +32,9 @@ import {
 } from '@veyra/api-client'
 
 const entries = {
+  'Выдача кредита': [Landmark, 'Кредиты', '#a88afa'],
+  'Платёж по кредиту': [Landmark, 'Кредиты', '#a88afa'],
+  'Погашение кредитной карты': [CreditCard, 'Кредиты', '#a88afa'],
   Кинотеатр: [TvMinimalPlay, 'Развлечения', '#679bff'],
   Аптека: [HeartPulse, 'Здоровье', '#71dac5'],
   'Магазин одежды': [ShoppingBag, 'Покупки', '#f9878c'],

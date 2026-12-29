@@ -1736,3 +1736,281 @@ details button {
 [data-theme='light'] .bars button i {
   filter: brightness(0.87);
 }
+
+.finance-links {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: -5px 0 18px;
+  gap: 6px;
+  order: 5;
+}
+.finance-links button {
+  font-size: 14px;
+  color: var(--soft);
+  border-radius: 11px;
+  padding: 10px 0;
+}
+.finance-links button:hover,
+.loan-terms button[aria-pressed='true'] {
+  color: var(--purple);
+  background: #8c66ed19;
+}
+.finance-links svg,
+.credit-summary,
+.budget-row > b,
+.partner-row > b {
+  color: var(--purple);
+}
+.credit-summary {
+  display: flex;
+  margin-top: 18px;
+  font-size: 14px;
+}
+.finance-box {
+  border-radius: 20px;
+  padding: 20px 22px;
+  background: linear-gradient(115deg, #8657ff23, #956bff09);
+  border: 1px solid #aa7fff50;
+  margin: 16px 0;
+}
+.finance-box.credit-line {
+  background:
+    radial-gradient(ellipse at 99% 0%, #f0676528, transparent 65%),
+    linear-gradient(110deg, #8657ff28, #d6678915);
+}
+.finance-box strong {
+  display: block;
+  font-size: clamp(23px, 5vw, 32px);
+  font-weight: 750;
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+  margin: 3px 0;
+}
+.finance-box h3 {
+  margin: 0 0 8px;
+}
+.loan-terms {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin: 12px 0;
+}
+.loan-terms button {
+  font-size: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 0;
+}
+.loan-terms button[aria-pressed='true'] {
+  border-color: var(--purple);
+}
+.loan-schedule {
+  margin: 15px 0;
+}
+.loan-schedule summary {
+  cursor: pointer;
+  color: var(--purple);
+  font-weight: 700;
+  padding: 8px 0;
+}
+.loan-schedule .field b {
+  text-align: right;
+}
+.loan-schedule small {
+  font-weight: 500;
+}
+.credit-info,
+.bar-axis,
+.breakdown > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.budget-row,
+.partner-row {
+  display: flex;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+  gap: 15px;
+  padding: 18px 0;
+  text-align: left;
+}
+.budget-row > span,
+.partner-row > span:first-of-type {
+  flex: 1;
+}
+.budget-row > b,
+.partner-row > b {
+  font-size: 14px;
+}
+.budget-row:hover {
+  color: var(--purple);
+}
+.partner-row .secondary {
+  min-height: 40px;
+  padding: 9px 16px;
+  font-size: 14px;
+}
+.meter {
+  height: 6px;
+  overflow: hidden;
+  background: #957cee29;
+  margin: 10px 0;
+  border-radius: 20px;
+}
+.meter span {
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8557f9, #b294ff);
+  transition: width 0.3s ease;
+}
+.meter span[data-limit='true'] {
+  background: #e7845e;
+}
+.budget-note {
+  font-size: 14px;
+  color: var(--soft);
+  margin-top: 14px;
+}
+.budget-note[data-over='true'] {
+  color: #ff9979;
+}
+[data-theme='light'] .budget-note[data-over='true'] {
+  color: #ab301a;
+}
+[data-theme='light'] dialog label,
+[data-theme='light'] .success p {
+  color: #4b4763;
+}
+.earning-bars {
+  display: flex;
+  gap: 2px;
+  height: 136px;
+  align-items: stretch;
+  margin-top: 13px;
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(0deg, transparent 0 33px, #aa7fff18 33px 34px);
+}
+.earning-bars button {
+  align-items: flex-end;
+  flex: 1;
+}
+.earning-bars span {
+  display: block;
+  width: 82%;
+  background: #a083ef88;
+  border-radius: 6px 6px 0 0;
+  transform-origin: bottom;
+}
+.earning-bars button:is(:hover, [aria-pressed='true']) span {
+  background: linear-gradient(#ba98ff, #8456fb);
+}
+.bar-axis {
+  margin-top: 6px;
+}
+.chart-caption {
+  margin-top: 10px;
+  font-size: 14px;
+  text-align: center;
+  color: var(--purple);
+  font-weight: 700;
+}
+.breakdown {
+  margin-bottom: 20px;
+}
+@media (max-width: 740px) {
+  .finance-links {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    margin: 0 0 16px;
+  }
+  .finance-links button {
+    font-size: 13px;
+    gap: 6px;
+  }
+  .finance-box {
+    padding: 16px;
+  }
+  .credit-summary {
+    order: 4;
+    justify-content: center;
+    margin: 0 auto 15px;
+  }
+  .budget-row,
+  .partner-row {
+    gap: 9px;
+    font-size: 14px;
+    flex-wrap: wrap;
+  }
+  .budget-row > b {
+    font-size: 12px;
+    text-align: right;
+    max-width: 34%;
+  }
+  .budget-row > svg:last-child {
+    display: none;
+  }
+  .partner-row .secondary,
+  .partner-row span.positive {
+    flex-basis: 100%;
+  }
+  .loan-terms button {
+    font-size: 12px;
+  }
+  .loan-schedule .field {
+    font-size: 13px;
+  }
+  .loan-schedule .field small {
+    font-size: 11px;
+  }
+}
+@keyframes settle {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  70% {
+    transform: scale(1.09);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes earn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .success i {
+    animation: settle 0.42s ease-out both;
+  }
+  .success .reward-line {
+    animation: earn 0.4s ease-out 0.12s both;
+  }
+  .success .reward-line b {
+    animation: settle 0.35s ease-out 0.32s both;
+  }
+  .earning-bars span {
+    animation: grow 0.35s ease-out;
+  }
+}

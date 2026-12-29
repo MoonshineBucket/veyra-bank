@@ -231,8 +231,9 @@ export function Rewards({ wallet, hidden, done, refresh }: Base & { refresh: () 
         </span>
       </div>
       <p className="muted">
-        Выберите до {program.maximum} категорий. По остальным покупкам вернём {program.base}%. Выбор
-        можно менять до конца месяца по UTC. Изменения действуют только на новые покупки.
+        Выберите до {program.maximum} категорий. Базовая ставка — {program.base}%. Акция партнёра
+        суммируется с ней или с выбранной ставкой. Выбор можно менять до конца месяца по UTC. Изменения
+        действуют только на новые покупки.
       </p>
       <div className="offers">
         {program.offers.map((o) => {
@@ -248,9 +249,12 @@ export function Rewards({ wallet, hidden, done, refresh }: Base & { refresh: () 
               <Icon color={color} size={22} />
               <span>
                 {o.title}
-                <small>{o.merchant}</small>
+                <small>
+                  {o.merchant}
+                  {program.partner === o.id && ' · акция'}
+                </small>
               </span>
-              <b>{o.rate}%</b>
+              <b>{o.rate + (program.partner === o.id ? program.boost : 0)}%</b>
               {selected && <Check size={16} />}
             </button>
           )

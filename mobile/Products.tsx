@@ -180,8 +180,9 @@ export function Products({
           Категории · {monthName(program)} · {picked.length}/{program.maximum}
         </Text>
         <Text style={s.sub}>
-          Выберите до {program.maximum} категорий. По остальным покупкам вернём {program.base}%. Выбор
-          можно менять до конца месяца по UTC. Изменения действуют только на новые покупки.
+          Выберите до {program.maximum} категорий. Базовая ставка — {program.base}%. Акция партнёра
+          суммируется с ней или с выбранной ставкой. Выбор можно менять до конца месяца по UTC. Изменения
+          действуют только на новые покупки.
         </Text>
         {program.offers.map((o) => {
           const selected = picked.includes(o.id)
@@ -199,7 +200,8 @@ export function Products({
             >
               <Text style={[s.text, selected && { color: 'white' }]}>
                 {selected ? '✓ ' : ''}
-                {o.title} · {o.rate}%
+                {o.title} · {o.rate + (program.partner === o.id ? program.boost : 0)}%
+                {program.partner === o.id && ' · акция'}
               </Text>
               <Text style={[s.sub, selected && { color: 'white' }]}>{o.merchant}</Text>
             </Pressable>

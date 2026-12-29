@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { PdfButton } from './pdf'
 import {
   activeRate,
+  available,
+  budgetWarning,
   points,
   previewPoints,
   type Program,
@@ -115,6 +117,7 @@ export function ActionForm({
   const earned = previewPoints(value, currency, rates, rate)
   const Icon = icons[kind]
   const payment = kind === 'PURCHASE'
+  const budget = payment ? budgetWarning(program, purchase, value, currency, rates) : undefined
   const topup = kind === 'TOP_UP'
   const destination = topup
     ? current.account.name
@@ -125,7 +128,7 @@ export function ActionForm({
         : other.account.name
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || budget?.exceeds) return
     setError('')
     try {
       if (!order) {
@@ -153,7 +156,7 @@ export function ActionForm({
       finish(true)
       onDone()
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'cashback_changed') {
+      if (e instanceof ApiError && (e.code === 'cashback_changed' || e.code === 'budget_exceeded')) {
         setOrder(undefined)
         onDone()
       }
@@ -298,7 +301,7 @@ export function ActionForm({
               <div className="field">
                 {topup ? 'Куда' : 'Откуда'}
                 <b>
-                  {current.account.name} · {hidden ? '••••' : money(current.balance, false, currency)}
+                  {current.account.name} · {hidden ? '••••' : money(available(current), false, currency)}
                 </b>
               </div>
               {kind === 'USER' ? (
@@ -418,13 +421,19 @@ export function ActionForm({
           )}
         </>
       )}
+      {budget && (
+        <p className="budget-note" data-over={budget.exceeds} aria-live="polite">
+          {budget.exceeds ? 'Бюджет превышен' : 'Остаток бюджета'} · {budget.title} ·{' '}
+          {hidden ? '••••' : money(budget.left)}
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
       {needsLogin ? (
         <button className="primary full" type="button" onClick={login}>
           Войти в профиль
         </button>
       ) : (
-        <button className="primary full" type="submit" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy || budget?.exceeds}>
           {busy ? 'Обработка…' : saving ? 'Сохранить шаблон' : order ? 'Подтвердить' : 'Продолжить'}
           <ArrowUpRight size={19} />
         </button>
