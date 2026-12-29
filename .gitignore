@@ -18,6 +18,10 @@ GoogleService-Info.plist
 
 # Web & native clients
 node_modules/
+/mobile/android/
+/mobile/ios/
+*.keystore
+*.p12
 .next/
 .expo/
 dist/

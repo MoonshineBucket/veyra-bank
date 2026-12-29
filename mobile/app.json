@@ -7,6 +7,7 @@
     "userInterfaceStyle": "automatic",
     "orientation": "portrait",
     "plugins": [
+      "./plugins/demo-android",
       "expo-secure-store",
       [
         "expo-contacts",
@@ -33,7 +34,7 @@
     },
     "android": {
       "package": "com.veyra.bank.demo",
-      "blockedPermissions": ["android.permission.WRITE_CONTACTS"]
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS", "android.permission.SYSTEM_ALERT_WINDOW"]
     }
   }
 }
