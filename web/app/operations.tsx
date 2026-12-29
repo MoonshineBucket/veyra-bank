@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import {
+  ChartCandlestick,
+  ReceiptText,
   HeartPulse,
   PiggyBank,
   Landmark,
@@ -32,6 +34,9 @@ import {
 } from '@veyra/api-client'
 
 const entries = {
+  'Мобильная связь': [ReceiptText, 'Услуги', '#6db9d6'],
+  Интернет: [ReceiptText, 'Услуги', '#6db9d6'],
+  ЖКХ: [ReceiptText, 'Услуги', '#6db9d6'],
   'Выдача кредита': [Landmark, 'Кредиты', '#a88afa'],
   'Платёж по кредиту': [Landmark, 'Кредиты', '#a88afa'],
   'Погашение кредитной карты': [CreditCard, 'Кредиты', '#a88afa'],
@@ -56,6 +61,8 @@ const entries = {
 } as const
 
 export function category(text: string) {
+  if (/^(Покупка|Продажа) [A-Z]+ × /.test(text))
+    return [ChartCandlestick, 'Инвестиции', '#71dac5'] as const
   if (text.startsWith('Обмен ')) return [ArrowLeftRight, 'Обмен валют', '#ab93ff'] as const
   return entries[text as keyof typeof entries] ?? ([ShoppingBag, 'Другое', '#96a1bf'] as const)
 }

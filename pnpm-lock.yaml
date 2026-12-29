@@ -25,6 +25,9 @@ importers:
       expo-constants:
         specifier: ~56.0.27
         version: 56.0.27(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(supports-color@8.1.1)
+      expo-contacts:
+        specifier: ~56.0.14
+        version: 56.0.14(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)
       expo-crypto:
         specifier: ~56.0.5
         version: 56.0.5(expo@56.0.24)
@@ -1473,6 +1476,13 @@ packages:
     resolution: {integrity: sha512-uSCNjve0uHm81BqCn8uRfliWd6FaNMbZBNM1EH7HNWSXVf5T3J3W5laL2DHPR7m+L91JXHxqux5+qsL+C3iWrA==}
     peerDependencies:
       expo: '*'
+      react-native: '*'
+
+  expo-contacts@56.0.14:
+    resolution: {integrity: sha512-41t2LtdN0MJJOIci6xtODuSSYSwf3CUAWprv/jFkGjY5E0fzNPmlth2yq85+xStsN6Qxue08JwHLv+N/CYnzcA==}
+    peerDependencies:
+      expo: '*'
+      react: '*'
       react-native: '*'
 
   expo-crypto@56.0.5:
@@ -4232,6 +4242,12 @@ snapshots:
       react-native: 0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
+
+  expo-contacts@56.0.14(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3):
+    dependencies:
+      expo: 56.0.24(@babel/core@7.29.21(supports-color@8.1.1))(@expo/dom-webview@56.0.6)(react-dom@19.2.3(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)(supports-color@8.1.1)(typescript@5.9.3)
+      react: 19.2.3
+      react-native: 0.85.3(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1)
 
   expo-crypto@56.0.5(expo@56.0.24):
     dependencies:

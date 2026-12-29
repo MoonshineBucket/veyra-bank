@@ -1,5 +1,9 @@
 'use client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Admin } from './admin'
+import { Services, ServiceLinks } from './services'
+import type { ServiceScreen } from '@veyra/api-client'
+import { Phone } from './phone'
 import { PdfButton } from './pdf'
 import { QR, Calendar } from './payments'
 import { Finance, FinanceLinks } from './finance'
@@ -53,7 +57,11 @@ import { Inbox, Preferences, Templates } from './personal'
 import { category, date, List, Spending, Analytics } from './operations'
 
 type Panel =
+  | ServiceScreen
+  | 'admin'
   | FinanceScreen
+  | 'phone'
+  | 'phoneSettings'
   | 'qr'
   | 'schedules'
   | 'preferences'
@@ -292,6 +300,16 @@ function Dashboard() {
         </div>
       </header>
       <main className="shell">
+        {(customer.paymentsPaused || current.card.bankHold) && (
+          <p role="alert">
+            {customer.paymentsPaused
+              ? 'Банк приостановил операции.'
+              : 'Банк заблокировал покупки по этой карте.'}{' '}
+            <button className="all" onClick={() => open('support')}>
+              Написать в поддержку
+            </button>
+          </p>
+        )}
         {isError && (
           <p role="alert">
             Нет связи. Показаны последние доступные данные. <button onClick={refresh}>Обновить</button>
@@ -444,6 +462,7 @@ function Dashboard() {
           </button>
         </div>
         <FinanceLinks open={open} />
+        <ServiceLinks open={open} />
         <div className="grid">
           <section className="panel recent">
             <div className="panel-head">
@@ -470,7 +489,9 @@ function Dashboard() {
         <Modal
           key={panel}
           wide={
-            ['credit', 'budgets', 'partners', 'earnings'].includes(panel) ||
+            ['credit', 'budgets', 'partners', 'earnings', 'admin', 'market', 'support'].includes(
+              panel,
+            ) ||
             panel === 'rewards' ||
             panel === 'history' ||
             panel === 'analytics'
@@ -481,8 +502,14 @@ function Dashboard() {
             panel === 'budgets' ||
             panel === 'partners' ||
             panel === 'earnings') && <Finance screen={panel} {...base} refresh={refresh} />}
+          {panel === 'admin' && customer.admin && <Admin />}
+          {(panel === 'bill' ||
+            panel === 'market' ||
+            panel === 'subscriptions' ||
+            panel === 'support') && <Services screen={panel} {...base} refresh={refresh} />}
           {action && (
             <ActionForm
+              phone={() => open(guest ? 'auth' : 'phone')}
               program={wallet.cashback}
               payCode={payCode}
               planMode={planMode}
@@ -498,6 +525,18 @@ function Dashboard() {
               onDone={refresh}
               close={close}
               login={() => open('auth')}
+            />
+          )}
+          {(panel === 'phone' || panel === 'phoneSettings') && (
+            <Phone
+              settings={panel === 'phoneSettings'}
+              current={customer.phone}
+              done={base.done}
+              pay={(recipient) => {
+                if (currency !== 'RUB' || credit) show(0)
+                open('USER')
+                scan({ username: recipient.username, recipient })
+              }}
             />
           )}
           {panel === 'qr' && (
@@ -647,6 +686,16 @@ function Dashboard() {
               {guest && (
                 <button className="primary full" onClick={() => open('auth')}>
                   Войти или зарегистрироваться
+                </button>
+              )}
+              {customer.admin && (
+                <button className="secondary full" onClick={() => open('admin')}>
+                  Панель оператора
+                </button>
+              )}
+              {!guest && (
+                <button className="secondary full" onClick={() => open('phoneSettings')}>
+                  Номер для переводов
                 </button>
               )}
               <button className="secondary full" onClick={() => open('preferences')}>

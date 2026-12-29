@@ -52,6 +52,7 @@ const icons = {
 export function ActionForm({
   program,
   payCode,
+  phone,
   planMode,
   template,
   creating,
@@ -68,6 +69,7 @@ export function ActionForm({
 }: {
   program: Program
   payCode?: PayCode
+  phone: () => void
   planMode: boolean
   template?: Template
   creating: boolean
@@ -119,12 +121,15 @@ export function ActionForm({
   const payment = kind === 'PURCHASE'
   const budget = payment ? budgetWarning(program, purchase, value, currency, rates) : undefined
   const topup = kind === 'TOP_UP'
+  const recipient = payCode?.recipient
   const destination = topup
     ? current.account.name
     : payment
       ? (merchant?.merchant ?? 'Демо-магазин')
       : kind === 'USER'
-        ? '@' + payee.trim()
+        ? recipient
+          ? recipient.displayName + ' · @' + recipient.username + ' · ' + recipient.phone
+          : '@' + payee.trim()
         : other.account.name
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -135,6 +140,7 @@ export function ActionForm({
         if (fx) estimate(value, currency, other.account.currency, rates)
         const requested = kind === 'OWN' || kind === 'EXCHANGE' ? (fx ? 'EXCHANGE' : 'OWN') : kind
         const data = prepare(requested, current, other, value, payee, saving || planMode)
+        if (recipient) data.phone = recipient.phone
         if (payment) {
           data.category = purchase || undefined
           data.expectedRate = rate
@@ -268,7 +274,12 @@ export function ActionForm({
         </>
       ) : (
         <>
-          {!payment && !topup && currency === 'RUB' && initial !== 'EXCHANGE' && (
+          {!order && !saving && !payment && !topup && !planMode && initial !== 'EXCHANGE' && (
+            <button className="secondary full" type="button" onClick={phone}>
+              {recipient ? 'Другой получатель' : 'По номеру телефона'}
+            </button>
+          )}
+          {!recipient && !payment && !topup && currency === 'RUB' && initial !== 'EXCHANGE' && (
             <div className="tabs">
               <button
                 type="button"
@@ -304,7 +315,11 @@ export function ActionForm({
                   {current.account.name} · {hidden ? '••••' : money(available(current), false, currency)}
                 </b>
               </div>
-              {kind === 'USER' ? (
+              {recipient ? (
+                <div className="field">
+                  Получатель<b>{destination}</b>
+                </div>
+              ) : kind === 'USER' ? (
                 <label>
                   Логин получателя
                   <input
@@ -438,7 +453,7 @@ export function ActionForm({
           <ArrowUpRight size={19} />
         </button>
       )}
-      {!planMode && !order && !saving && !payment && !topup && (
+      {!recipient && !planMode && !order && !saving && !payment && !topup && (
         <>
           {!needsLogin && (
             <button

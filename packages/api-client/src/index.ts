@@ -64,7 +64,8 @@ export type Schedule = {
   status: 'ACTIVE' | 'FAILED' | 'DONE'
   failure?: string
 }
-export type PayCode = { username: string; amount?: string }
+export type PhoneRecipient = { username: string; displayName: string; phone: string }
+export type PayCode = { username: string; amount?: string; recipient?: PhoneRecipient }
 export type Operation = {
   cashback: string | null
   rate: number | null
@@ -89,6 +90,7 @@ export type Plan = {
   matured: boolean
 }
 export type Product =
+  | ServiceProduct
   | { action: 'ISSUE'; currency: Currency; design: Design }
   | { action: 'GOAL'; title: string; amount: string }
   | { action: 'DEPOSIT'; amount: string }
@@ -105,6 +107,7 @@ export type Details = {
     id: string
     accountId: string
     lastFour: string
+    bankHold: boolean
     frozen: boolean
     design: Design
     dailyLimit: string | null
@@ -133,6 +136,8 @@ export type Template = Omit<Order, 'kind'> & {
   title: string
 }
 export type Wallet = {
+  portfolio: Portfolio
+  subscriptions: Subscription[]
   loan: Loan | null
   rewardsHistory: { day: string; merchant: string; points: string }[]
   cashback: Program
@@ -141,7 +146,13 @@ export type Wallet = {
   notices: Notice[]
   push: { enabled: boolean; publicKey: string }
   demo: true
-  customer: Personal & { id: string; username: string | null }
+  customer: Personal & {
+    id: string
+    username: string | null
+    phone: string | null
+    admin: boolean
+    paymentsPaused: boolean
+  }
   accounts: Details[]
   rates: Record<Currency, number>
   plans: Plan[]
@@ -150,6 +161,7 @@ export type Wallet = {
 export type Mode = 'demo' | 'register' | 'login'
 export type Kind = 'EXCHANGE' | 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
 export type Order = {
+  phone?: string
   category?: string
   expectedRate?: number
   kind: Kind
@@ -167,6 +179,21 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  invalid_phone: 'Проверьте номер. Для других стран укажите + и код страны.',
+  invalid_bill: 'Укажите от 5 до 20 цифр лицевого счёта или телефона',
+  bill_changed: 'Подписка уже изменилась. Обновите список.',
+  duplicate_bill: 'Такая подписка уже есть',
+  bill_limit: 'Можно иметь до 20 подписок',
+  invalid_units: 'Укажите целое количество акций от 1',
+  insufficient_units: 'В портфеле недостаточно акций',
+  quote_changed: 'Цена изменилась. Обновите портфель и подтвердите сделку заново.',
+  customer_not_found: 'Профиль недоступен',
+  phone_taken: 'Номер уже привязан к другому профилю',
+  phone_not_found: 'Другой клиент с этим номером не найден',
+  phone_changed: 'Привязка номера изменилась. Выберите получателя заново.',
+  phone_limit: 'Слишком много запросов. Повторите через минуту.',
+  payments_paused: 'Операции приостановлены банком. Обратитесь в поддержку.',
+  bank_hold: 'Карта заблокирована банком. Обратитесь в поддержку.',
   budget_exceeded: 'Покупка превышает бюджет категории. Измените сумму или бюджет.',
   credit_active: 'У вас уже есть кредитная карта',
   credit_only: 'Кредитная карта предназначена только для покупок',
@@ -251,6 +278,21 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    history: () => send<ChatMessage[]>('/support'),
+    ask: (text: string) => send<ChatMessage[]>('/support', 'POST', { text: text.trim() }),
+    clients: () => send<StaffClient[]>('/admin'),
+    inspect: (id: string) => send<StaffFile>('/admin/' + id),
+    manage: (id: string, action: StaffAction, target?: string, text?: string) =>
+      send<void>('/admin/' + id, 'POST', { action, target, text }),
+    bindPhone: (number: string | null) =>
+      number === null
+        ? send<void>('/phone', 'DELETE')
+        : send<void>('/phone', 'PUT', { phone: requirePhone(number) }),
+    resolvePhone: async (number: string): Promise<PhoneRecipient> => {
+      const phone = requirePhone(number)
+      const recipient = await send<Omit<PhoneRecipient, 'phone'>>('/phone/resolve', 'POST', { phone })
+      return { ...recipient, phone }
+    },
     quote: (amount: string, months: number) =>
       send<Loan>('/products/quote', 'POST', { amount: positive(amount), months }),
     budget: (month: string, category: string, amount: string | null) =>
@@ -333,6 +375,7 @@ export function prepare(
   }
   if (!template && kind !== 'TOP_UP' && minor > cents(available(from)))
     throw new ApiError(409, 'insufficient_funds')
+  if (kind === 'PURCHASE' && from.card.bankHold) throw new ApiError(409, 'bank_hold')
   if (kind === 'PURCHASE' && from.card.frozen) throw new ApiError(409, 'card_frozen')
   if (kind === 'USER' && !/^[a-z][a-z0-9_]{2,23}$/i.test(recipient.trim()))
     throw new ApiError(400, 'invalid_recipient')
@@ -429,6 +472,7 @@ export const expenseColors: Record<string, string> = {
   'Кафе и рестораны': '#f7ad65',
   Транспорт: '#54d7bb',
   Развлечения: '#679bff',
+  Услуги: '#6db9d6',
   Переводы: '#e17dbe',
   Покупки: '#f9878c',
 }
@@ -609,4 +653,172 @@ export function rewardStats(wallet: Wallet, yearly: boolean) {
       .sort((a, b) => b[1] - a[1])
       .map(([title, n]) => ({ title, amount: decimal(n), percent: Math.round((n / total) * 100) })),
   }
+}
+
+export function normalizePhone(value: string) {
+  let phone = value.replace(/[\s().\u2010\u2011-]/gu, '')
+  if (/^[78]\d{10}$/.test(phone)) phone = '+7' + phone.slice(1)
+  if (/^\d{10}$/.test(phone)) phone = '+7' + phone
+  return /^\+[1-9]\d{7,14}$/.test(phone) && (!phone.startsWith('+7') || phone.length === 12)
+    ? phone
+    : null
+}
+function requirePhone(value: string) {
+  const phone = normalizePhone(value)
+  if (!phone) throw new ApiError(400, 'invalid_phone')
+  return phone
+}
+
+export type ContactRow = { name: string; phone: string }
+export function contactRows(
+  contacts: { fullName?: string | null; phones?: { number?: string | null }[] | null }[],
+): ContactRow[] {
+  const rows = new Map<string, ContactRow>()
+  for (const person of contacts) {
+    const name = person.fullName?.trim() || 'Без имени'
+    for (const entry of person.phones ?? []) {
+      const phone = normalizePhone(entry.number ?? '')
+      if (phone) rows.set(name + '|' + phone, { name, phone })
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+}
+
+export function searchContacts(rows: ContactRow[], query: string) {
+  const term = query.trim().toLowerCase()
+  if (!term) return rows
+  const digits = term.replace(/\D/g, '')
+  return rows.filter(
+    (r) =>
+      r.name.toLowerCase().includes(term) ||
+      (!!digits &&
+        (r.phone.includes(digits) ||
+          (digits.startsWith('8') && r.phone.startsWith('+7' + digits.slice(1))))),
+  )
+}
+
+export const serviceLabels = {
+  market: 'Инвестиции',
+  bill: 'Оплата услуг',
+  subscriptions: 'Подписки',
+  support: 'Поддержка',
+}
+export type ServiceScreen = keyof typeof serviceLabels
+export const billLabels = { MOBILE: 'Мобильная связь', INTERNET: 'Интернет', UTILITIES: 'ЖКХ' } as const
+export type BillCode = keyof typeof billLabels
+export const billStatus = { ACTIVE: 'Активна', PAUSED: 'На паузе', FAILED: 'Списание не прошло' }
+export type Subscription = {
+  id: string
+  service: BillCode
+  reference: string
+  amount: string
+  nextDue: string
+  status: keyof typeof billStatus
+}
+export type Position = { symbol: string; name: string; price: string; units: number; value: string }
+export type Portfolio = {
+  positions: Position[]
+  chart: { day: string; profit: string }[]
+  value: string
+  profit: string
+}
+export type ServiceProduct =
+  | { action: 'BUY' | 'SELL'; code: string; units: number; amount: string }
+  | { action: 'BILL' | 'SUBSCRIBE'; code: BillCode; reference: string; amount: string }
+  | { action: 'CANCEL' | 'PAUSE' | 'RESUME'; planId: string }
+
+export type Proposal = {
+  data: ServiceProduct
+  title: string
+  detail: string
+  amount?: string
+  success: string
+  receipt?: boolean
+}
+export function stockOrder(stock: Position, count: string, sell: boolean): Proposal {
+  if (!/^[1-9]\d{0,6}$/.test(count)) throw new ApiError(400, 'invalid_units')
+  const units = Number(count)
+  if (sell && units > stock.units) throw new ApiError(400, 'insufficient_units')
+  const amount = positive(((Math.round(Number(stock.price) * 100) * units) / 100).toFixed(2))
+  return {
+    data: { action: sell ? 'SELL' : 'BUY', code: stock.symbol, units, amount: stock.price },
+    title: (sell ? 'Продать ' : 'Купить ') + stock.symbol,
+    detail: stock.name + ' · ' + count + ' × ' + money(stock.price),
+    amount,
+    receipt: true,
+    success: sell ? 'Акции проданы' : 'Акции куплены',
+  }
+}
+
+export function billOrder(code: BillCode, number: string, value: string, monthly: boolean): Proposal {
+  const reference = number.trim()
+  if (!/^\d{5,20}$/.test(reference)) throw new ApiError(400, 'invalid_bill')
+  const amount = positive(value)
+  return {
+    data: { action: monthly ? 'SUBSCRIBE' : 'BILL', code, reference, amount },
+    title: monthly ? 'Оформить подписку' : 'Оплатить услугу',
+    detail:
+      billLabels[code] +
+      ' · ' +
+      reference +
+      (monthly ? ' · Ежемесячно, первое списание через месяц' : ''),
+    amount,
+    receipt: !monthly,
+    success: monthly ? 'Подписка оформлена' : 'Услуга оплачена',
+  }
+}
+export const editLabels = { CANCEL: 'Отменить подписку', PAUSE: 'Приостановить', RESUME: 'Возобновить' }
+export function editBill(bill: Subscription, action: keyof typeof editLabels): Proposal {
+  return {
+    data: { action, planId: bill.id },
+    title: editLabels[action],
+    detail:
+      billLabels[bill.service] +
+      ' · ' +
+      bill.reference +
+      ' · ' +
+      money(bill.amount) +
+      ' в месяц' +
+      (action === 'RESUME' ? ' · С ближайшей будущей даты, без оплаты пропусков' : ''),
+    success:
+      action === 'RESUME'
+        ? 'Подписка возобновлена'
+        : action === 'PAUSE'
+          ? 'Подписка приостановлена'
+          : 'Подписка отменена',
+  }
+}
+
+export function profitBars(portfolio: Portfolio) {
+  const scale = Math.max(0.01, ...portfolio.chart.map((p) => Math.abs(Number(p.profit))))
+  return portfolio.chart.map((p) => ({
+    ...p,
+    height: Math.max(2, Math.round((46 * Math.abs(Number(p.profit))) / scale)),
+    loss: Number(p.profit) < 0,
+  }))
+}
+
+export const senders = { CUSTOMER: 'Вы', BOT: 'Бот Veyra', OPERATOR: 'Оператор' }
+export type ChatMessage = { id: number; sender: keyof typeof senders; body: string; createdAt: string }
+export const staffLabels = {
+  PAUSE: 'Приостановить операции',
+  RESUME: 'Разрешить операции',
+  HOLD: 'Заблокировать покупки',
+  RELEASE: 'Снять блокировку',
+  REVIEW: 'Отметить проверенной',
+  REPLY: 'Ответить',
+}
+export type StaffAction = keyof typeof staffLabels
+export type StaffClient = {
+  id: string
+  username: string | null
+  displayName: string
+  paymentsPaused: boolean
+  waiting: boolean
+}
+export type StaffFile = {
+  client: StaffClient
+  accounts: (Pick<Details, 'account' | 'balance' | 'operations'> & { bankHold: boolean })[]
+  messages: ChatMessage[]
+  audit: { username: string; action: StaffAction; target: string; createdAt: string }[]
 }

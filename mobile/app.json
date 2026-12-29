@@ -3,20 +3,37 @@
     "name": "Veyra",
     "slug": "veyra-bank",
     "platforms": ["android", "ios"],
-    "version": "0.6.0",
+    "version": "0.7.0",
     "userInterfaceStyle": "automatic",
     "orientation": "portrait",
     "plugins": [
       "expo-secure-store",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Разрешите Veyra показывать имена и номера при выборе получателя. Поиск выполняется на устройстве."
+        }
+      ],
       "expo-notifications",
-      ["expo-local-authentication",{"faceIDPermission":"Разрешите Face ID для разблокировки Veyra."}],
-      ["expo-camera",{"cameraPermission":"Разрешите камеру для сканирования QR-кодов Veyra.","recordAudioAndroid":false,"microphonePermission":false}]
+      [
+        "expo-local-authentication",
+        { "faceIDPermission": "Разрешите Face ID для разблокировки Veyra." }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Разрешите камеру для сканирования QR-кодов Veyra.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ]
     ],
     "ios": {
       "bundleIdentifier": "com.veyra.bank.demo"
     },
     "android": {
-      "package": "com.veyra.bank.demo"
+      "package": "com.veyra.bank.demo",
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"]
     }
   }
 }

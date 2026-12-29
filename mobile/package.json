@@ -1,6 +1,6 @@
 {
   "name": "@veyra/mobile",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -13,6 +13,7 @@
     "expo": "56.0.24",
     "expo-camera": "~56.0.8",
     "expo-constants": "~56.0.27",
+    "expo-contacts": "~56.0.14",
     "expo-crypto": "~56.0.5",
     "expo-file-system": "~56.0.11",
     "expo-linear-gradient": "~56.0.4",

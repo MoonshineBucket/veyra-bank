@@ -1,3 +1,7 @@
+import { Services } from './Services'
+import { Phone } from './Phone'
+import type { PhoneRecipient } from '@veyra/api-client'
+import { Button, appStyles } from './Ui'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -12,7 +16,6 @@ import {
   RefreshControl,
   ScrollView,
   StatusBar,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -33,6 +36,8 @@ import {
   available,
   budgetWarning,
   debt,
+  serviceLabels,
+  type ServiceScreen,
   financeLabels,
   type FinanceScreen,
   type Receipt,
@@ -67,9 +72,13 @@ const base =
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
+const sections = { ...financeLabels, ...serviceLabels }
 type Screen =
+  | ServiceScreen
   | FinanceScreen
   | 'settled'
+  | 'phone'
+  | 'phoneSettings'
   | 'qr'
   | 'schedules'
   | 'security'
@@ -82,30 +91,6 @@ type Screen =
   | 'profile'
   | Section
   | Kind
-
-function Button({
-  label,
-  onPress,
-  main,
-  disabled,
-}: {
-  label: string
-  onPress: () => void
-  main?: boolean
-  disabled?: boolean
-}) {
-  const s = appStyles(useTheme().light)
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [s.button, main && s.primary, (pressed || disabled) && s.dim]}
-    >
-      <Text style={[s.buttonText, main && { color: 'white' }]}>{label}</Text>
-    </Pressable>
-  )
-}
 
 export default function App() {
   async function signOut() {
@@ -129,6 +114,7 @@ function WalletApp() {
   const { light, toggle } = useTheme()
   const s = appStyles(light)
   const [settled, showReceipt] = useState<{ result: Receipt; title: string; amount: string }>()
+  const [recipient, identify] = useState<PhoneRecipient>()
   const [purchase, choose] = useState('')
   const [planMode, plan] = useState(false)
   const [when, setWhen] = useState(localDate().replace('T', ' '))
@@ -197,7 +183,7 @@ function WalletApp() {
     wallet && account ? destinationsFor(wallet.accounts, account, page === 'EXCHANGE') : []
   const other = destinations.find((d) => d.account.id === targetId) ?? destinations[0]
   const fx = (page === 'OWN' || page === 'EXCHANGE') && other && other.account.currency !== currency
-  const bank = client(base, token)
+  const bank = React.useMemo(() => client(base, token), [token])
   const rate = pending?.order.expectedRate ?? (wallet ? activeRate(wallet.cashback, purchase) : 1)
   const quote = wallet ? previewPoints(amount, currency, wallet.rates, rate) : '0.00'
 
@@ -210,6 +196,7 @@ function WalletApp() {
       select(0)
     if (next !== 'settled') showReceipt(undefined)
     setPage(next)
+    identify(undefined)
     choose('')
     plan(false)
     setWhen(localDate().replace('T', ' '))
@@ -330,6 +317,7 @@ function WalletApp() {
         order.category = purchase || undefined
         order.expectedRate = rate
       }
+      if (recipient) order.phone = recipient.phone
       if (planMode) scheduledDate(when)
       if (saving) {
         if (!templateName.trim()) throw new ApiError(400, 'invalid_request')
@@ -415,6 +403,20 @@ function WalletApp() {
         </>
       )
     if (!account || !other || !wallet) return null
+    if (screen === 'market' || screen === 'bill' || screen === 'subscriptions' || screen === 'support')
+      return (
+        <Services
+          screen={screen}
+          wallet={wallet}
+          bank={bank}
+          hidden={hidden}
+          busy={busy}
+          run={perform}
+          refresh={refresh}
+          done={() => open()}
+          pdf={(id) => exportPDF(base, token!, wallet.accounts[0].account.id, id)}
+        />
+      )
     if (screen === 'settled')
       return settled ? (
         <>
@@ -442,6 +444,26 @@ function WalletApp() {
         />
       )
     if (screen === 'security') return <LockSettings done={() => open()} />
+    if (screen === 'phone' || screen === 'phoneSettings')
+      return (
+        <Phone
+          bank={bank}
+          settings={screen === 'phoneSettings'}
+          current={wallet.customer.phone}
+          busy={busy}
+          run={perform}
+          done={() => {
+            open()
+            void refresh()
+          }}
+          pay={(r) => {
+            if (currency !== 'RUB' || account.card.creditLimit) select(0)
+            open('USER')
+            identify(r)
+            setUsername(r.username)
+          }}
+        />
+      )
     if (screen === 'qr')
       return (
         <QR
@@ -516,6 +538,9 @@ function WalletApp() {
             <Button main label="Войти или зарегистрироваться" onPress={() => open('login')} />
           )}
           <Button label={light ? 'Тёмная тема' : 'Светлая тема'} onPress={toggle} />
+          {wallet.customer.username && (
+            <Button label="Номер для переводов" onPress={() => open('phoneSettings')} />
+          )}
           <Button label="PIN и биометрия" onPress={() => open('security')} />
           <Button label="Настройки профиля" onPress={() => open('preferences')} />
           <Button disabled={busy} label="Выйти" onPress={() => perform(logout)} />
@@ -560,7 +585,9 @@ function WalletApp() {
       screen === 'OWN' || screen === 'EXCHANGE'
         ? other.account.name
         : screen === 'USER'
-          ? '@' + username
+          ? recipient
+            ? recipient.displayName + ' · @' + username + ' · ' + recipient.phone
+            : '@' + username
           : screen === 'PURCHASE'
             ? (wallet.cashback.offers.find((o) => o.id === purchase)?.merchant ?? 'Демо-магазин')
             : account.account.name
@@ -590,7 +617,14 @@ function WalletApp() {
         ) : (
           template && <Text style={s.secondary}>Шаблон · {template.title}</Text>
         )}
-        {!pending && currency === 'RUB' && (screen === 'OWN' || screen === 'USER') && (
+        {!pending && !planMode && !saving && (screen === 'OWN' || screen === 'USER') && (
+          <Button
+            disabled={busy}
+            label={recipient ? 'Другой получатель' : 'По номеру телефона'}
+            onPress={() => open(wallet.customer.username ? 'phone' : 'login')}
+          />
+        )}
+        {!recipient && !pending && currency === 'RUB' && (screen === 'OWN' || screen === 'USER') && (
           <Button
             label={screen === 'OWN' ? titles.USER : titles.OWN}
             onPress={() => {
@@ -651,7 +685,7 @@ function WalletApp() {
               <Text style={s.title}>{money(pending.order.amount, false, currency)}</Text>
             ) : (
               <>
-                {screen === 'USER' && (
+                {!recipient && screen === 'USER' && (
                   <TextInput
                     style={s.input}
                     placeholder="Логин получателя"
@@ -717,7 +751,8 @@ function WalletApp() {
               label={saving ? 'Сохранить шаблон' : pending ? 'Подтвердить' : 'Продолжить'}
               onPress={() => perform(() => send(screen))}
             />
-            {!planMode &&
+            {!recipient &&
+              !planMode &&
               !pending &&
               !saving &&
               (screen === 'OWN' || screen === 'USER' || screen === 'EXCHANGE') && (
@@ -859,7 +894,12 @@ function WalletApp() {
                     </Text>
                     <Pressable accessibilityRole="button" onPress={() => open('cards')}>
                       <Text style={[s.bold, { color: 'white' }]}>
-                        {account.card.frozen ? 'Заморожена' : 'Управление'} ›
+                        {account.card.bankHold
+                          ? 'Блокировка банка'
+                          : account.card.frozen
+                            ? 'Заморожена'
+                            : 'Управление'}{' '}
+                        ›
                       </Text>
                     </Pressable>
                   </View>
@@ -933,7 +973,7 @@ function WalletApp() {
                 </View>
               </View>
               <View style={[s.row, { flexWrap: 'wrap' }]}>
-                {(Object.keys(financeLabels) as FinanceScreen[]).map((k) => (
+                {(Object.keys(sections) as (FinanceScreen | ServiceScreen)[]).map((k) => (
                   <Pressable
                     key={k}
                     accessibilityRole="button"
@@ -941,11 +981,19 @@ function WalletApp() {
                     style={{ width: '48%' }}
                   >
                     <Text style={[s.tab, { textAlign: 'center', paddingVertical: 6 }]}>
-                      {financeLabels[k]}
+                      {sections[k]}
                     </Text>
                   </Pressable>
                 ))}
               </View>
+              {(wallet.customer.paymentsPaused || account.card.bankHold) && (
+                <Text style={s.error}>
+                  {wallet.customer.paymentsPaused
+                    ? 'Банк приостановил операции.'
+                    : 'Банк заблокировал покупки по карте.'}{' '}
+                  Обратитесь в поддержку.
+                </Text>
+              )}
               <Text style={s.heading}>Последние операции</Text>
               <Pressable
                 accessibilityRole="button"
@@ -1021,70 +1069,3 @@ function WalletApp() {
     </SafeAreaProvider>
   )
 }
-
-const appStyles = (light: boolean) =>
-  StyleSheet.create({
-    notification: { paddingVertical: 10 },
-    avatar: { height: 38, width: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
-    initial: { fontSize: 18, color: '#211638', fontWeight: '700' },
-    root: { flex: 1, backgroundColor: light ? '#f5f4fb' : '#101015' },
-    fill: { flex: 1 },
-    container: { padding: 22, gap: 14, paddingBottom: 44 },
-    landing: { gap: 18, marginTop: 80 },
-    brand: {
-      fontSize: 30,
-      fontWeight: '900',
-      letterSpacing: -1.6,
-      color: light ? '#6b40cd' : '#ad92ff',
-    },
-    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
-    title: { fontSize: 25, fontWeight: '700', color: light ? '#211e35' : 'white', letterSpacing: -0.8 },
-    heading: { fontSize: 20, fontWeight: '700', color: light ? '#211e35' : 'white', marginTop: 14 },
-    bold: { fontSize: 15, fontWeight: '600', color: light ? '#211e35' : 'white' },
-    link: { fontSize: 15, color: light ? '#6b40cd' : '#b89eff', fontWeight: '700' },
-    secondary: { fontSize: 14, color: light ? '#68627e' : '#adaaBF', lineHeight: 21 },
-    dot: { width: 8, height: 8, backgroundColor: light ? '#d4cfe4' : '#525262', borderRadius: 4 },
-    tab: { fontSize: 14, fontWeight: '600', paddingVertical: 12, color: light ? '#6b40cd' : '#b89eff' },
-    amount: { fontSize: 37, color: 'white', fontWeight: '700', letterSpacing: -1.5 },
-    card: {
-      padding: 22,
-      height: 194,
-      borderRadius: 22,
-      justifyContent: 'space-between',
-      marginBottom: 0,
-    },
-    operation: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingBottom: 15,
-      gap: 10,
-      borderBottomWidth: 1,
-      borderColor: light ? '#e0daec' : '#272730',
-    },
-    positive: { color: light ? '#067652' : '#65dca9' },
-    button: {
-      paddingVertical: 15,
-      paddingHorizontal: 12,
-      borderRadius: 15,
-      backgroundColor: light ? '#e9e7f6' : '#292934',
-      alignItems: 'center',
-    },
-    buttonText: { fontSize: 16, color: light ? '#211e35' : 'white', fontWeight: '600' },
-    primary: { backgroundColor: '#8355f8' },
-    dim: { opacity: 0.55 },
-    error: { fontSize: 15, color: light ? '#af264e' : '#ffb2b9' },
-    cover: { flex: 1, backgroundColor: '#080811bc', justifyContent: 'flex-end' },
-    sheet: {
-      backgroundColor: light ? '#fff' : '#1a1a22',
-      borderTopLeftRadius: 26,
-      borderTopRightRadius: 26,
-      maxHeight: '92%',
-    },
-    input: {
-      padding: 16,
-      fontSize: 17,
-      color: light ? '#211e35' : 'white',
-      backgroundColor: light ? '#f5f4fb' : '#101015',
-      borderRadius: 14,
-    },
-  })
