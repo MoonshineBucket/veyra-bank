@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PdfButton } from './pdf'
 import {
   recipientLabel,
@@ -123,6 +123,14 @@ export function ActionForm({
   const budget = payment ? budgetWarning(program, purchase, value, currency, rates) : undefined
   const topup = kind === 'TOP_UP'
   const [pin, enter] = useState('')
+  useEffect(() => {
+    if (!payment) return
+    const reset = () => {
+      if (document.hidden) enter('')
+    }
+    document.addEventListener('visibilitychange', reset)
+    return () => document.removeEventListener('visibilitychange', reset)
+  }, [payment])
   const recipient = payCode?.recipient
   const destination = topup
     ? current.account.name

@@ -203,14 +203,14 @@ function WalletApp() {
       wait(false)
     }
   }
-  async function refresh(session = token) {
+  async function refresh(session = token, keepFormError = false) {
     if (!session) return
     const id = ++generation.current
     try {
       const updated = await client(base, session).wallet()
       if (id === generation.current) {
         show(updated)
-        warn('')
+        if (!keepFormError) warn('')
         return updated
       }
     } catch (e) {
@@ -244,10 +244,16 @@ function WalletApp() {
     })
   }, [token])
   useEffect(() => {
-    if (!token || busy || (page && page !== 'inbox' && page !== 'analytics' && page !== 'templates'))
+    const shared = page === 'family' || page === 'operation'
+    if (
+      !token ||
+      busy ||
+      (page && !shared && page !== 'inbox' && page !== 'analytics' && page !== 'templates')
+    )
       return
     function update() {
-      if (AppState.currentState === 'active') void refresh(token)
+      // A balance update from another member must not erase a rejected payment message.
+      if (AppState.currentState === 'active') void refresh(token, shared)
     }
     const stop = watchWallet(client(base, token), base.replace(/\/api\/v1\/?$/, ''), update)
     const foreground = AppState.addEventListener('change', update)

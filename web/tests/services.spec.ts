@@ -176,6 +176,18 @@ test('card PIN protects details and checkout, a refund reverses points and a dis
   await pane.getByLabel('PIN карты', { exact: true }).fill('6541')
   await click(page, 'Показать реквизиты')
   await expect(pane).toContainText('Код безопасности')
+  // Headless Chromium keeps every tab visible. Simulate switching to a background tab.
+  const switchTab = () =>
+    page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Reflect.deleteProperty(document, 'hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  await switchTab()
+  await expect(pane).not.toContainText('Код безопасности')
+  await pane.getByLabel('PIN карты', { exact: true }).fill('6541')
+  await click(page, 'Показать реквизиты')
   await click(page, 'Скрыть реквизиты')
   await expect(pane).not.toContainText('Код безопасности')
   await click(page, 'Закрыть')
@@ -183,7 +195,13 @@ test('card PIN protects details and checkout, a refund reverses points and a dis
     await click(page, 'Оплатить')
     await page.getByLabel('Сумма, ₽').fill('500')
     await click(page, 'Продолжить')
-    await pane.getByLabel('PIN карты', { exact: true }).fill('6541')
+    const pin = pane.getByLabel('PIN карты', { exact: true })
+    await pin.fill('6541')
+    if (refund) {
+      await switchTab()
+      await expect(pin).toHaveValue('')
+      await pin.fill('6541')
+    }
     await confirm(page)
     await expect(page.locator('h1')).toHaveText('79 919,50 ₽')
     await page.locator('.recent .earned').first().click()
