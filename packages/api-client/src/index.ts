@@ -91,6 +91,9 @@ export type Plan = {
 }
 export type Product =
   | ServiceProduct
+  | { action: 'ONLINE'; currency: Currency; design: Design; amount: string }
+  | { action: 'REISSUE'; planId: string }
+  | { action: 'ONLINE_LIMIT'; planId: string; amount: string }
   | { action: 'ISSUE'; currency: Currency; design: Design }
   | { action: 'GOAL'; title: string; amount: string }
   | { action: 'DEPOSIT'; amount: string }
@@ -108,6 +111,7 @@ export type Details = {
     accountId: string
     lastFour: string
     pinSet: boolean
+    singleLimit: string | null
     bankHold: boolean
     frozen: boolean
     design: Design
@@ -120,6 +124,7 @@ export type Details = {
   spentToday: string
   operations: Operation[]
   expenses: Expense[]
+  months: MoneyMonth[]
 }
 export type Expense = { age: number; category: string; amount: string; purchases: number }
 export type Personal = { displayName: string; avatar: Design; privateMode: boolean }
@@ -137,6 +142,7 @@ export type Template = Omit<Order, 'kind'> & {
   title: string
 }
 export type Wallet = {
+  home: Layout
   family: FamilyOverview
   claims: Claim[]
   portfolio: Portfolio
@@ -164,6 +170,7 @@ export type Wallet = {
 export type Mode = 'demo' | 'register' | 'login'
 export type Kind = 'EXCHANGE' | 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
 export type Order = {
+  cardId?: string
   bank?: BankCode
   phone?: string
   category?: string
@@ -183,6 +190,13 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  single_limit: 'Превышен лимит на одну покупку',
+  online_only: 'С интернет-карты можно переводить только между своими счетами',
+  card_changed: 'Карта перевыпущена. Откройте платёж заново.',
+  online_card_not_found: 'Интернет-карта недоступна. Обновите список карт.',
+  filter_amount: 'Введите сумму с точностью до двух знаков после запятой',
+  filter_day: 'Укажите существующую дату в формате ГГГГ-ММ-ДД',
+  filter_range: 'Начало диапазона должно быть не больше конца',
   pin_required: 'Введите PIN карты',
   pin_invalid: 'Неверный PIN карты',
   pin_locked: 'После трёх ошибок PIN заблокирован на пять минут',
@@ -294,6 +308,9 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    activity: (id: string, filter: HistoryFilter, before?: string) =>
+      send<HistoryPage>('/accounts/' + id + '/history', 'POST', historyParams(filter, before)),
+    saveHome: (layout: Layout) => send<void>('/home', 'PUT', layout),
     cardDetails: (id: string, pin?: string) =>
       send<CardData>('/accounts/' + id + '/details', 'POST', { pin: pin || undefined }),
     setPin: (id: string, pin: string, previous?: string) =>
@@ -402,6 +419,9 @@ export function prepare(
   }
   if (!template && kind !== 'TOP_UP' && minor > cents(available(from)))
     throw new ApiError(409, 'insufficient_funds')
+  if (from.card.singleLimit && kind === 'USER') throw new ApiError(400, 'online_only')
+  if (from.card.singleLimit && kind === 'PURCHASE' && minor > cents(from.card.singleLimit))
+    throw new ApiError(409, 'single_limit')
   if (kind === 'PURCHASE' && from.card.bankHold) throw new ApiError(409, 'bank_hold')
   if (kind === 'PURCHASE' && from.card.frozen) throw new ApiError(409, 'card_frozen')
   if (kind === 'USER' && !/^[a-z][a-z0-9_]{2,23}$/i.test(recipient.trim()))
@@ -409,6 +429,7 @@ export function prepare(
   return {
     kind,
     accountId: from.account.id,
+    ...(kind === 'PURCHASE' && from.card.singleLimit && { cardId: from.card.id }),
     amount,
     ...((kind === 'OWN' || kind === 'EXCHANGE') && { destinationId: other.account.id }),
     ...(kind === 'USER' && { username: recipient.trim() }),
@@ -947,3 +968,163 @@ export function familyDescription(o: FamilyOrder) {
     .filter(Boolean)
     .join(' · ')
 }
+
+export type MoneyMonth = { month: string; income: string; spent: string; purchases: number }
+export function monthStats(months: MoneyMonth[], index: number) {
+  const selected = months[index]
+  const previous = months[index - 1]
+  const spent = cents(selected.spent)
+  const prior = cents(previous.spent)
+  const difference = spent - prior
+  const change = prior ? Math.round((difference * 100) / prior) : null
+  const name = (m: MoneyMonth, short = false) =>
+    new Date(m.month + '-01T00:00:00Z')
+      .toLocaleDateString('ru-RU', {
+        month: short ? 'short' : 'long',
+        year: short ? undefined : 'numeric',
+        timeZone: 'UTC',
+      })
+      .replace(/\.$/, '')
+  const visible = months.slice(1)
+  const max = Math.max(1, ...visible.flatMap((m) => [cents(m.income), cents(m.spent)]))
+  const height = (n: string) => (cents(n) ? Math.max(3, (100 * cents(n)) / max) : 0)
+  return {
+    selected,
+    previous,
+    title: name(selected),
+    priorTitle: name(previous),
+    change,
+    difference,
+    net: cents(selected.income) - spent,
+    columns: visible.map((m) => ({
+      label: name(m, true),
+      title: name(m),
+      income: height(m.income),
+      spent: height(m.spent),
+    })),
+  }
+}
+export const monthNote =
+  'Поступления включают пополнения, зарплату, входящие переводы, проценты и обмен баллов. Расходы включают покупки, услуги и переводы другим людям. Возвраты отменяют расход за месяц покупки. Текущий месяц ещё не завершён.'
+export const shortcuts = {
+  OWN: 'Перевести',
+  TOP_UP: 'Пополнить',
+  PURCHASE: 'Оплатить',
+  phone: 'По телефону',
+  EXCHANGE: 'Обменять',
+  bill: 'Услуги',
+  qr: 'По QR',
+  templates: 'Шаблоны',
+}
+export type Shortcut = keyof typeof shortcuts
+export const widgets = { recent: 'Последние операции', spending: 'Расходы' }
+export type Widget = keyof typeof widgets
+export type Layout = { actions: Shortcut[]; widgets: Widget[] }
+export const defaultLayout: Layout = {
+  actions: ['OWN', 'TOP_UP', 'PURCHASE'],
+  widgets: ['recent', 'spending'],
+}
+export function chooseAction(layout: Layout, index: number, action: Shortcut): Layout {
+  const actions = [...layout.actions]
+  const existing = actions.indexOf(action)
+  if (existing >= 0) actions[existing] = actions[index]
+  actions[index] = action
+  return { ...layout, actions }
+}
+export function toggleWidget(layout: Layout, widget: Widget): Layout {
+  const items = layout.widgets
+  return {
+    ...layout,
+    widgets: items.includes(widget) ? items.filter((w) => w !== widget) : [...items, widget],
+  }
+}
+
+export const historyTypes = {
+  ALL: 'Все',
+  IN: 'Зачисления',
+  OUT: 'Списания',
+  PURCHASE: 'Покупки',
+  CASHBACK: 'С кешбэком',
+  REFUND: 'Возвраты',
+}
+export type HistoryFilter = {
+  query: string
+  type: keyof typeof historyTypes
+  from: string
+  to: string
+  min: string
+  max: string
+}
+export const blankHistory: HistoryFilter = { query: '', type: 'ALL', from: '', to: '', min: '', max: '' }
+export type HistoryPage = { items: Operation[]; next: string | null }
+export type Feed = HistoryPage & { busy: boolean; error?: string }
+export const emptyFeed: Feed = { items: [], busy: true, next: null }
+export const filterFields = { from: 'Дата с', to: 'Дата по', min: 'Сумма от', max: 'Сумма до' }
+export type FilterField = keyof typeof filterFields
+export function historyParams(f: HistoryFilter, before?: string) {
+  const number = (s: string) => {
+    if (!s.trim()) return undefined
+    const n = s.trim().replace(',', '.')
+    if (!/^\d{1,12}([.]\d{1,2})?$/.test(n)) throw new ApiError(400, 'filter_amount')
+    return n
+  }
+  const min = number(f.min),
+    max = number(f.max)
+  for (const d of [f.from, f.to]) {
+    if (!d) continue
+    const day = new Date(d + 'T00:00:00Z')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== d)
+      throw new ApiError(400, 'filter_day')
+  }
+  if ((f.from && f.to && f.from > f.to) || (min && max && Number(min) > Number(max)))
+    throw new ApiError(400, 'filter_range')
+  return {
+    query: f.query.trim(),
+    type: f.type,
+    from: f.from || undefined,
+    to: f.to || undefined,
+    min,
+    max,
+    before,
+  }
+}
+// Each filter/account owns its cursor. Ignore delayed responses after the screen or query changes.
+export function historyFeed(
+  bank: ReturnType<typeof client>,
+  id: string,
+  filter: HistoryFilter,
+  render: (f: Feed) => void,
+) {
+  let stopped = false,
+    loading = false
+  let page: HistoryPage = { items: [], next: null }
+  async function load() {
+    if (stopped || loading) return
+    loading = true
+    render({ ...page, busy: true })
+    try {
+      const next = await bank.activity(id, filter, page.next ?? undefined)
+      if (stopped) return
+      page = { items: [...page.items, ...next.items], next: next.next }
+      render({ ...page, busy: false })
+    } catch (e) {
+      if (!stopped) render({ ...page, busy: false, error: message(e) })
+    } finally {
+      loading = false
+    }
+  }
+  render(emptyFeed)
+  const timer = setTimeout(() => void load(), 250)
+  return {
+    load,
+    stop() {
+      stopped = true
+      clearTimeout(timer)
+    },
+  }
+}
+
+export const onlineInfo =
+  'Для оплаты в интернете. Пополняйте карту и переводите между своими счетами. Переводы другим людям недоступны.'
+export const reissueInfo =
+  'Номер и код безопасности изменятся. Старые реквизиты перестанут действовать. Счёт, баланс, история, PIN, лимиты и блокировки сохранятся.'

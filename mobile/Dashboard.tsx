@@ -6,7 +6,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native'
@@ -14,6 +13,10 @@ import Svg, { Path } from 'react-native-svg'
 import { LinearGradient } from 'expo-linear-gradient'
 import {
   adjacent,
+  client,
+  shortcuts,
+  expensesFor,
+  minorMoney,
   available,
   debt,
   money,
@@ -25,6 +28,7 @@ import {
   type Operation,
 } from '@veyra/api-client'
 import { appStyles } from './Ui'
+import { History } from './Explore'
 import { tones } from './Products'
 import { useTheme } from './Appearance'
 
@@ -130,11 +134,12 @@ const items = {
 } as const
 type Target = keyof typeof items
 type Props = {
+  bank: ReturnType<typeof client>
   tab: Tab
   wallet: Wallet
   index: number
   select: (i: number) => void
-  open: (k: Target) => void
+  open: (k: Target | 'layout') => void
   hidden: boolean
   hide: (v: boolean) => void
   receipt: (op: Operation) => void
@@ -383,7 +388,7 @@ export function Dashboard(props: Props) {
   const s = appStyles(light)
   const reduce = useReducedMotion()
   const intro = useRef(new Animated.Value(1)).current
-  const [query, search] = useState('')
+
   useEffect(() => {
     if (reduce) {
       intro.setValue(1)
@@ -424,7 +429,7 @@ export function Dashboard(props: Props) {
                 adjustsFontSizeToFit
                 style={[s.bold, { fontSize: compact ? (narrow ? 12 : 13) : 14 }]}
               >
-                {label}
+                {compact && k in shortcuts ? shortcuts[k as keyof typeof shortcuts] : label}
               </Text>
               {k === 'family' && wallet.family.invites.length > 0 && (
                 <Text style={s.link}>Приглашение</Text>
@@ -435,9 +440,37 @@ export function Dashboard(props: Props) {
       </View>
     )
   }
-  const rows = recent
-    ? data.operations.slice(0, 4)
-    : data.operations.filter((op) => op.description.toLowerCase().includes(query.trim().toLowerCase()))
+  const row = (op: Operation) => (
+    <Pressable key={op.id} style={s.operation} accessibilityRole="button" onPress={() => receipt(op)}>
+      <View style={[styles.badge, { backgroundColor: '#9878fa22' }]}>
+        <Icon
+          size={18}
+          name={op.cashback != null ? 'card' : op.amount.startsWith('-') ? 'send' : 'plus'}
+          color={s.link.color}
+        />
+      </View>
+      <View style={s.fill}>
+        <Text style={s.bold}>{op.description}</Text>
+        <Text style={s.secondary}>{new Date(op.bookedAt).toLocaleDateString('ru-RU')}</Text>
+      </View>
+      <View style={{ alignItems: 'flex-end', maxWidth: '48%' }}>
+        <Text
+          adjustsFontSizeToFit
+          numberOfLines={1}
+          style={[s.bold, !op.amount.startsWith('-') && s.positive]}
+        >
+          {hidden ? '••••' : money(op.amount, true, account.currency)}
+        </Text>
+        {op.cashback != null && (
+          <Text style={[s.secondary, s.positive]}>
+            {hidden ? '••••' : points(op.cashback)} · {op.rate}%
+          </Text>
+        )}
+      </View>
+    </Pressable>
+  )
+  const weekly = expensesFor(data.expenses, 7)
+  const peak = Math.max(1, ...weekly.timeline)
   return (
     <Animated.View
       style={{
@@ -447,9 +480,19 @@ export function Dashboard(props: Props) {
       }}
     >
       {recent ? (
-        <Text numberOfLines={1} style={s.secondary}>
-          {wallet.customer.displayName} · Демо
-        </Text>
+        <View style={s.row}>
+          <Text numberOfLines={1} style={[s.secondary, s.fill]}>
+            {wallet.customer.displayName} · Демо
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Настроить главную"
+            hitSlop={8}
+            onPress={() => open('layout')}
+          >
+            <Text style={s.link}>Настроить</Text>
+          </Pressable>
+        </View>
       ) : (
         <Text style={s.title}>{tabs[tab]}</Text>
       )}
@@ -474,7 +517,14 @@ export function Dashboard(props: Props) {
                   : ' · 55 дней без %'}
             </Text>
           )}
-          {grid(card.creditLimit ? ['credit', 'PURCHASE'] : ['OWN', 'TOP_UP', 'PURCHASE'], true)}
+          {grid(
+            card.creditLimit
+              ? ['credit', 'PURCHASE']
+              : recent
+                ? wallet.home.actions
+                : ['OWN', 'TOP_UP', 'PURCHASE'],
+            true,
+          )}
         </>
       )}
       {recent && (
@@ -503,69 +553,66 @@ export function Dashboard(props: Props) {
           'earnings',
           'support',
         ])}
-      {(recent || tab === 'history') && (
-        <>
-          {recent ? (
-            <View style={s.row}>
-              <Text style={s.heading}>Операции</Text>
-              <Pressable accessibilityRole="button" onPress={() => pick('history')}>
-                <Text style={s.link}>Все операции ›</Text>
-              </Pressable>
+      {recent &&
+        wallet.home.widgets.map((w) =>
+          w === 'recent' ? (
+            <View key={w} style={{ gap: 12 }}>
+              <View style={s.row}>
+                <Text style={s.heading}>Операции</Text>
+                <Pressable accessibilityRole="button" onPress={() => pick('history')}>
+                  <Text style={s.link}>Все операции ›</Text>
+                </Pressable>
+              </View>
+              {!data.operations.length && <Text style={s.secondary}>Нет операций</Text>}
+              {data.operations.slice(0, 4).map(row)}
             </View>
           ) : (
-            <>
-              <TextInput
-                value={query}
-                onChangeText={search}
-                style={s.input}
-                placeholderTextColor="#9691a8"
-                placeholder="Поиск по последним операциям"
-              />
-              <View style={s.row}>
-                <Pressable accessibilityRole="button" onPress={pdf}>
-                  <Text style={s.link}>Выписка PDF</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => open('analytics')}>
-                  <Text style={s.link}>Аналитика ›</Text>
-                </Pressable>
-              </View>
-            </>
-          )}
-          {!rows.length && <Text style={s.secondary}>Нет операций</Text>}
-          {rows.map((op) => (
             <Pressable
-              key={op.id}
-              style={s.operation}
+              key={w}
               accessibilityRole="button"
-              onPress={() => receipt(op)}
+              accessibilityLabel="Аналитика расходов"
+              onPress={() => open('analytics')}
+              style={[
+                s.row,
+                { backgroundColor: light ? 'white' : '#1d1d27', padding: 16, borderRadius: 18 },
+              ]}
             >
-              <View style={[styles.badge, { backgroundColor: '#9878fa22' }]}>
-                <Icon
-                  size={18}
-                  name={op.cashback != null ? 'card' : op.amount.startsWith('-') ? 'send' : 'plus'}
-                  color={s.link.color}
-                />
-              </View>
-              <View style={s.fill}>
-                <Text style={s.bold}>{op.description}</Text>
-                <Text style={s.secondary}>{new Date(op.bookedAt).toLocaleDateString('ru-RU')}</Text>
-              </View>
-              <View style={{ alignItems: 'flex-end', maxWidth: '48%' }}>
-                <Text
-                  adjustsFontSizeToFit
-                  numberOfLines={1}
-                  style={[s.bold, !op.amount.startsWith('-') && s.positive]}
-                >
-                  {hidden ? '••••' : money(op.amount, true, account.currency)}
+              <View style={[s.fill, { gap: 5 }]}>
+                <Text style={s.secondary}>Расходы за 7 дней</Text>
+                <Text style={s.heading} adjustsFontSizeToFit numberOfLines={1}>
+                  {hidden ? '••••' : minorMoney(weekly.total, account.currency)}
                 </Text>
-                {op.cashback != null && (
-                  <Text style={[s.secondary, s.positive]}>
-                    {hidden ? '••••' : points(op.cashback)} · {op.rate}%
-                  </Text>
-                )}
               </View>
+              {!hidden && (
+                <View style={{ flexDirection: 'row', gap: 4, alignItems: 'flex-end' }}>
+                  {weekly.timeline.map((v, i) => (
+                    <View
+                      key={i}
+                      style={{
+                        height: Math.max(3, (38 * v) / peak),
+                        width: 8,
+                        borderRadius: 3,
+                        backgroundColor: v ? s.link.color : '#88889955',
+                      }}
+                    />
+                  ))}
+                </View>
+              )}
+              <Icon name="next" color={s.link.color} />
             </Pressable>
-          ))}
+          ),
+        )}
+      {tab === 'history' && (
+        <>
+          <View style={s.row}>
+            <Pressable accessibilityRole="button" onPress={pdf}>
+              <Text style={s.link}>Выписка PDF</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={() => open('analytics')}>
+              <Text style={s.link}>Аналитика ›</Text>
+            </Pressable>
+          </View>
+          <History key={account.id} bank={props.bank} current={data} render={row} />
         </>
       )}
     </Animated.View>

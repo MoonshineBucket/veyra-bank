@@ -1,6 +1,9 @@
 'use client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Family, PurchaseTools, Credentials } from './controls'
+import { History, HomeEditor, Months } from './explore'
+import { shortcuts, blankHistory, type HistoryFilter, type Shortcut } from '@veyra/api-client'
+import { Phone as PhoneIcon, ReceiptText, SlidersHorizontal } from 'lucide-react'
 import { Admin } from './admin'
 import { Services, ServiceLinks } from './services'
 import type { ServiceScreen } from '@veyra/api-client'
@@ -58,7 +61,18 @@ import { BankCard, Logo } from './card'
 import { Inbox, Preferences, Templates } from './personal'
 import { category, date, List, Spending, Analytics } from './operations'
 
+const actionIcons = {
+  OWN: ArrowUpRight,
+  TOP_UP: Plus,
+  PURCHASE: CreditCard,
+  phone: PhoneIcon,
+  bill: ReceiptText,
+  EXCHANGE: ArrowLeftRight,
+  templates: Bookmark,
+  qr: QrCode,
+}
 type Panel =
+  | 'layout'
   | ServiceScreen
   | 'admin'
   | FinanceScreen
@@ -135,6 +149,8 @@ function Dashboard() {
   useEffect(() => {
     document.documentElement.dataset.theme = light ? 'light' : 'dark'
   }, [light])
+  const [filter, filterBy] = useState<HistoryFilter>(blankHistory)
+  const [monthly, months] = useState(false)
   const [period, choosePeriod] = useState<Period>(7)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [op, detail] = useState<Operation | null>(null)
@@ -177,6 +193,8 @@ function Dashboard() {
   function open(p: Panel | null) {
     if ((p === 'OWN' || p === 'USER' || p === 'EXCHANGE') && wallet?.accounts[index]?.card.creditLimit)
       show(0)
+    if (p !== 'history' && p !== 'receipt') filterBy(blankHistory)
+    if (p !== 'analytics') months(false)
     scan(undefined)
     plan(false)
     preset(undefined)
@@ -257,6 +275,15 @@ function Dashboard() {
       if (id) show(Math.max(0, result.data?.accounts.findIndex((a) => a.account.id === id) ?? 0))
       close()
     },
+  }
+  function quick(key: Shortcut, style: string) {
+    const Glyph = actionIcons[key]
+    return (
+      <button key={key} className={style} onClick={() => open(key === 'phone' && guest ? 'auth' : key)}>
+        <Glyph size={18} />
+        {shortcuts[key]}
+      </button>
+    )
   }
   const action =
     panel === 'EXCHANGE' ||
@@ -347,26 +374,16 @@ function Dashboard() {
             </div>
             <div className="actions">
               {credit ? (
-                <button className="primary" onClick={() => open('credit')}>
-                  <Landmark />
-                  Долг и платежи
-                </button>
-              ) : (
                 <>
-                  <button className="primary" onClick={() => open('OWN')}>
-                    <ArrowUpRight />
-                    Перевести
+                  <button className="primary" onClick={() => open('credit')}>
+                    <Landmark />
+                    Долг и платежи
                   </button>
-                  <button className="secondary" onClick={() => open('TOP_UP')}>
-                    <Plus />
-                    Пополнить
-                  </button>
+                  {quick('PURCHASE', 'secondary')}
                 </>
+              ) : (
+                wallet.home.actions.map((key, i) => quick(key, i === 0 ? 'primary' : 'secondary'))
               )}
-              <button className="secondary" onClick={() => open('PURCHASE')}>
-                <CreditCard />
-                Оплатить
-              </button>
             </div>
             {credit ? (
               <button className="credit-summary" onClick={() => open('credit')}>
@@ -379,6 +396,9 @@ function Dashboard() {
               </button>
             ) : (
               <div className="utilities">
+                {(['OWN', 'TOP_UP', 'PURCHASE'] as Shortcut[])
+                  .filter((k) => !wallet.home.actions.includes(k))
+                  .map((k) => quick(k, ''))}
                 <button onClick={() => open('qr')}>
                   <QrCode size={17} />
                   Оплата по QR
@@ -390,6 +410,13 @@ function Dashboard() {
                 <button onClick={() => open('family')}>
                   <UsersRound size={17} />
                   Общий счёт{wallet.family.invites.length > 0 && ' •'}
+                </button>
+                <button
+                  aria-label="Настроить главную"
+                  title="Настроить главную"
+                  onClick={() => open('layout')}
+                >
+                  <SlidersHorizontal size={17} />
                 </button>
               </div>
             )}
@@ -471,25 +498,40 @@ function Dashboard() {
         </div>
         <FinanceLinks open={open} />
         <ServiceLinks open={open} />
-        <div className="grid">
-          <section className="panel recent">
-            <div className="panel-head">
-              <h2>Последние операции</h2>
-              <button className="all" onClick={() => open('history')}>
-                Все операции
-                <ChevronRight size={17} />
-              </button>
-            </div>
-            <List currency={currency} items={current.operations} hidden={hidden} onOpen={receipt} />
-          </section>
-          <Spending
-            currency={currency}
-            items={current.expenses}
-            days={period}
-            setDays={choosePeriod}
-            hidden={hidden}
-            open={() => open('analytics')}
-          />
+        <div
+          className={
+            'grid ' +
+            (wallet.home.widgets.length === 1
+              ? 'solo'
+              : wallet.home.widgets[0] === 'spending'
+                ? 'reverse'
+                : '')
+          }
+        >
+          {wallet.home.widgets.map((widget) =>
+            widget === 'recent' ? (
+              <section key={widget} className="panel recent">
+                <div className="panel-head">
+                  <h2>Последние операции</h2>
+                  <button className="all" onClick={() => open('history')}>
+                    Все операции
+                    <ChevronRight size={17} />
+                  </button>
+                </div>
+                <List currency={currency} items={current.operations} hidden={hidden} onOpen={receipt} />
+              </section>
+            ) : (
+              <Spending
+                key={widget}
+                currency={currency}
+                items={current.expenses}
+                days={period}
+                setDays={choosePeriod}
+                hidden={hidden}
+                open={() => open('analytics')}
+              />
+            ),
+          )}
         </div>
         <footer>Veyra Bank · Демонстрационный режим · Все средства виртуальные</footer>
       </main>
@@ -519,6 +561,7 @@ function Dashboard() {
               refresh={() => refetch()}
             />
           )}
+          {panel === 'layout' && <HomeEditor initial={wallet.home} done={base.done} />}
           {panel === 'credentials' && <Credentials current={current} refresh={refresh} />}
           {panel === 'admin' && customer.admin && <Admin />}
           {(panel === 'bill' ||
@@ -592,7 +635,21 @@ function Dashboard() {
           )}
           {panel === 'inbox' && <Inbox wallet={wallet} hidden={hidden} refresh={refresh} />}
           {panel === 'analytics' && (
-            <Analytics current={current} hidden={hidden} days={period} setDays={choosePeriod} />
+            <>
+              <div className="tabs report-mode">
+                <button className={monthly ? '' : 'active'} onClick={() => months(false)}>
+                  По дням
+                </button>
+                <button className={monthly ? 'active' : ''} onClick={() => months(true)}>
+                  По месяцам
+                </button>
+              </div>
+              {monthly ? (
+                <Months current={current} hidden={hidden} />
+              ) : (
+                <Analytics current={current} hidden={hidden} days={period} setDays={choosePeriod} />
+              )}
+            </>
           )}
           {panel === 'templates' && (
             <Templates
@@ -611,18 +668,7 @@ function Dashboard() {
             />
           )}
           {panel === 'history' && (
-            <>
-              <h2>История операций</h2>
-              <PdfButton accountId={current.account.id} />
-              <p className="muted">{current.account.name} · до 20 последних операций</p>
-              <List
-                currency={currency}
-                history
-                items={current.operations}
-                hidden={hidden}
-                onOpen={receipt}
-              />
-            </>
+            <History current={current} hidden={hidden} filter={filter} set={filterBy} onOpen={receipt} />
           )}
           {panel === 'accounts' && (
             <>
@@ -721,6 +767,13 @@ function Dashboard() {
                   Номер для переводов
                 </button>
               )}
+              <button className="secondary full" onClick={() => open('layout')}>
+                <SlidersHorizontal size={18} />
+                Настроить главную
+              </button>
+              <button className="secondary full" onClick={() => open('analytics')}>
+                Аналитика расходов
+              </button>
               <button className="secondary full" onClick={() => open('preferences')}>
                 <Settings2 size={18} />
                 Настройки профиля

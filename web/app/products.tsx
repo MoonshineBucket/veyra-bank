@@ -1,6 +1,8 @@
 import { useState, useRef } from 'react'
 import { Check, Plus, Snowflake, ArrowLeft, Target, Landmark } from 'lucide-react'
 import {
+  onlineInfo,
+  reissueInfo,
   currencies,
   ApiError,
   points,
@@ -37,7 +39,7 @@ function useOperation(done: Base['done']) {
       if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() }
       const result = await api.product(payload, retry.current.key)
       retry.current = null
-      await done(payload.action === 'ISSUE' ? result.id : undefined)
+      await done(payload.action === 'ISSUE' || payload.action === 'ONLINE' ? result.id : undefined)
     } catch (e) {
       warn(message(e))
     } finally {
@@ -50,10 +52,34 @@ function useOperation(done: Base['done']) {
 export function Issue({ done }: Base) {
   const [design, pick] = useState<Design>('IRIS')
   const [currency, denominate] = useState<Currency>('RUB')
+  const [online, setOnline] = useState(false)
+  const [single, setSingle] = useState('5000')
   const { busy, submit, alert } = useOperation(done)
   return (
     <>
       <h2>Новая виртуальная карта</h2>
+      <div className="tabs">
+        <button className={online ? '' : 'active'} onClick={() => setOnline(false)}>
+          Обычная
+        </button>
+        <button className={online ? 'active' : ''} onClick={() => setOnline(true)}>
+          Интернет-карта
+        </button>
+      </div>
+      {online && (
+        <>
+          <p className="muted">{onlineInfo}</p>
+          <label>
+            Лимит одной покупки, {symbols[currency]}
+            <input
+              maxLength={10}
+              inputMode="decimal"
+              value={single}
+              onChange={(e) => setSingle(e.target.value)}
+            />
+          </label>
+        </>
+      )}
       <p className="muted">У карты будет отдельный счёт с нулевым балансом. Выпуск бесплатный.</p>
       <div className="tabs">
         {currencies.map((c) => (
@@ -79,7 +105,13 @@ export function Issue({ done }: Base) {
       <button
         className="full primary"
         disabled={busy}
-        onClick={() => submit(() => ({ action: 'ISSUE', currency, design }))}
+        onClick={() =>
+          submit(() =>
+            online
+              ? { action: 'ONLINE', currency, design, amount: positive(single) }
+              : { action: 'ISSUE', currency, design },
+          )
+        }
       >
         Выпустить карту
       </button>
@@ -104,6 +136,13 @@ export function ManageCard({
 }) {
   const { card, account } = current
   const [limit, edit] = useState(card.dailyLimit || '')
+  const [single, setSingle] = useState(card.singleLimit || '')
+  const [reissue, confirm] = useState(false)
+  const online = useOperation(async () => {
+    await refresh()
+    saved(reissue ? 'Карта перевыпущена' : 'Лимит одной покупки сохранён')
+    confirm(false)
+  })
   const [busy, wait] = useState(false)
   const [error, warn] = useState('')
   const [success, saved] = useState('')
@@ -141,6 +180,62 @@ export function ManageCard({
         {designs[card.design]}
         <b>{card.bankHold ? 'Блокировка банка' : card.frozen ? 'Заморожена' : 'Активна'}</b>
       </div>
+      {card.singleLimit && (
+        <div className="finance-box">
+          <h3>Интернет-карта · •• {card.lastFour}</h3>
+          <p className="muted">{reissue ? reissueInfo : onlineInfo}</p>
+          {online.alert}
+          {reissue ? (
+            <>
+              <button
+                disabled={online.busy}
+                className="primary full"
+                onClick={() => online.submit(() => ({ action: 'REISSUE', planId: card.id }))}
+              >
+                Подтвердить перевыпуск
+              </button>
+              <button disabled={online.busy} className="quiet full" onClick={() => confirm(false)}>
+                Отмена
+              </button>
+            </>
+          ) : (
+            <>
+              <label>
+                Лимит одной покупки, {symbols[account.currency]}
+                <input
+                  value={single}
+                  inputMode="decimal"
+                  maxLength={10}
+                  onChange={(e) => setSingle(e.target.value)}
+                />
+              </label>
+              <button
+                className="secondary full"
+                disabled={online.busy}
+                onClick={() =>
+                  online.submit(() => ({
+                    action: 'ONLINE_LIMIT',
+                    planId: card.id,
+                    amount: positive(single),
+                  }))
+                }
+              >
+                Сохранить разовый лимит
+              </button>
+              <button
+                className="quiet full"
+                disabled={online.busy}
+                onClick={() => {
+                  saved('')
+                  confirm(true)
+                }}
+              >
+                Перевыпустить карту
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <button disabled={busy} className="secondary full" onClick={credentials}>
         Реквизиты и PIN
       </button>

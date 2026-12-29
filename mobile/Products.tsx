@@ -7,6 +7,8 @@ import {
   ApiError,
   points,
   monthName,
+  onlineInfo,
+  reissueInfo,
   currencies,
   designs,
   message,
@@ -61,6 +63,10 @@ export function Products({
   const [currency, denominate] = useState<Currency>('RUB')
   const [value, edit] = useState('')
   const [limit, editLimit] = useState(account.card.dailyLimit ?? '')
+  const [online, setOnline] = useState(false)
+  const [single, setSingle] = useState(account.card.singleLimit ?? '')
+  const [initial, setInitial] = useState('5000')
+  const [confirming, confirm] = useState(false)
   const [title, name] = useState('')
   const [id, choose] = useState('')
   const plan = wallet.plans.find((p) => p.id === id)
@@ -85,7 +91,7 @@ export function Products({
       const body = JSON.stringify(payload)
       if (retry.current?.body !== body) retry.current = { body, key: randomUUID() }
       const result = await bank.product(payload, retry.current.key)
-      if (payload.action === 'ISSUE') return result.id
+      if (payload.action === 'ISSUE' || payload.action === 'ONLINE') return result.id
     })
   }
   function button(label: string, action: () => void, active = false) {
@@ -119,6 +125,41 @@ export function Products({
         <Text style={s.sub}>
           {account.account.name} · {designs[account.card.design]}
         </Text>
+        {account.card.singleLimit && (
+          <>
+            <Text style={s.sub}>{confirming ? reissueInfo : onlineInfo}</Text>
+            {confirming ? (
+              <>
+                {button(
+                  'Подтвердить перевыпуск',
+                  () => send(() => ({ action: 'REISSUE', planId: account.card.id })),
+                  true,
+                )}
+                {button('Отмена', () => confirm(false))}
+              </>
+            ) : (
+              <>
+                <Text style={s.text}>Лимит одной покупки, {symbols[account.account.currency]}</Text>
+                <TextInput
+                  style={s.input}
+                  accessibilityLabel="Лимит одной покупки"
+                  keyboardType="decimal-pad"
+                  maxLength={10}
+                  value={single}
+                  onChangeText={setSingle}
+                />
+                {button('Сохранить разовый лимит', () =>
+                  send(() => ({
+                    action: 'ONLINE_LIMIT',
+                    planId: account.card.id,
+                    amount: positive(single),
+                  })),
+                )}
+                {button('Перевыпустить карту', () => confirm(true))}
+              </>
+            )}
+          </>
+        )}
         {button('Реквизиты и PIN', credentials)}
         {button(account.card.frozen ? 'Разморозить карту' : 'Заморозить карту', () =>
           run(() => bank.freeze(account.account.id, !account.card.frozen)),
@@ -145,6 +186,24 @@ export function Products({
     return (
       <>
         <Text style={s.title}>Виртуальная карта</Text>
+        <View style={s.row}>
+          {button('Обычная', () => setOnline(false), !online)}
+          {button('Интернет-карта', () => setOnline(true), online)}
+        </View>
+        {online && (
+          <>
+            <Text style={s.sub}>{onlineInfo}</Text>
+            <Text style={s.text}>Лимит одной покупки, {symbols[currency]}</Text>
+            <TextInput
+              accessibilityLabel="Лимит одной покупки"
+              style={s.input}
+              keyboardType="decimal-pad"
+              maxLength={10}
+              value={initial}
+              onChangeText={setInitial}
+            />
+          </>
+        )}
         <Text style={s.sub}>Выпуск бесплатный. На новом счёте будет нулевой баланс.</Text>
         <View style={s.row}>
           {currencies.map((c) => button(c, () => denominate(c), c === currency))}
@@ -166,7 +225,16 @@ export function Products({
             </Pressable>
           ))}
         </View>
-        {button('Выпустить карту', () => send(() => ({ action: 'ISSUE', design, currency })), true)}
+        {button(
+          'Выпустить карту',
+          () =>
+            send(() =>
+              online
+                ? { action: 'ONLINE', design, currency, amount: positive(initial) }
+                : { action: 'ISSUE', design, currency },
+            ),
+          true,
+        )}
       </>
     )
   if (step === 'rewards')

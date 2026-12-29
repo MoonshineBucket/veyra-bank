@@ -20,6 +20,7 @@ import {
   View,
 } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+import { LayoutEditor, Report } from './Explore'
 import { Dashboard, Dock, type Tab } from './Dashboard'
 import type { Operation } from '@veyra/api-client'
 import * as SecureStore from 'expo-secure-store'
@@ -83,6 +84,7 @@ type Screen =
   | 'inbox'
   | 'templates'
   | 'analytics'
+  | 'layout'
   | 'login'
   | 'register'
   | 'profile'
@@ -497,7 +499,26 @@ function WalletApp() {
           }}
         />
       )
-    if (screen === 'analytics') return <Analytics current={account} hidden={hidden} />
+    if (screen === 'layout')
+      return (
+        <LayoutEditor
+          initial={wallet.home}
+          busy={busy}
+          save={(layout) =>
+            perform(async () => {
+              await bank.saveHome(layout)
+              await refresh()
+              open()
+            })
+          }
+        />
+      )
+    if (screen === 'analytics')
+      return (
+        <Report current={account} hidden={hidden}>
+          <Analytics current={account} hidden={hidden} />
+        </Report>
+      )
     if (screen === 'templates' || screen === 'preferences' || screen === 'inbox')
       return (
         <Personal
@@ -544,6 +565,7 @@ function WalletApp() {
             <Button label="Номер для переводов" onPress={() => open('phoneSettings')} />
           )}
           <Button label="PIN и биометрия" onPress={() => open('security')} />
+          <Button label="Настроить главную" onPress={() => open('layout')} />
           <Button label="Настройки профиля" onPress={() => open('preferences')} />
           <Button disabled={busy} label="Выйти" onPress={() => perform(logout)} />
         </>
@@ -845,6 +867,12 @@ function WalletApp() {
                 тестовые.
               </Text>
               {token && <Button label="Обновить" onPress={() => refresh()} />}
+              {base === 'http://127.0.0.1:8090/api/v1' && (
+                <Text style={s.secondary}>
+                  Подключите телефон по USB к компьютеру с запущенным API Veyra. На компьютере выполните
+                  adb reverse tcp:8090 tcp:8090.
+                </Text>
+              )}
               <Button
                 disabled={busy}
                 main
@@ -855,6 +883,7 @@ function WalletApp() {
             </View>
           ) : (
             <Dashboard
+              bank={bank}
               tab={tab}
               pick={pickTab}
               wallet={wallet}

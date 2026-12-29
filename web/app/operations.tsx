@@ -14,7 +14,6 @@ import {
   ChevronRight,
   Coffee,
   CreditCard,
-  Search,
   ShoppingBag,
   ShoppingCart,
   TvMinimalPlay,
@@ -100,28 +99,9 @@ export function List({
   history?: boolean
   onOpen: (item: Operation) => void
 }) {
-  const [query, search] = useState('')
-  const shown = history
-    ? items.filter((o) =>
-        [o.description, category(o.description)[1], o.amount]
-          .join(' ')
-          .toLowerCase()
-          .includes(query.trim().toLowerCase()),
-      )
-    : items.slice(0, 5)
+  const shown = history ? items : items.slice(0, 5)
   return (
     <>
-      {history && (
-        <label className="search">
-          <Search size={18} />
-          <input
-            aria-label="Поиск операций"
-            placeholder="Поиск по названию, категории или сумме"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </label>
-      )}
       {!shown.length && <p className="muted">Операций не найдено</p>}
       {shown.map((item) => {
         const [Icon, label, color] = category(item.description)
