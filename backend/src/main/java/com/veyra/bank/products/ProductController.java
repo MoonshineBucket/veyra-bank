@@ -25,7 +25,7 @@ class ProductController {
         return new Result(service.apply(UUID.fromString(principal.getName()), key, command));
     }
 
-    enum Action { ISSUE, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM, CREDIT, PAY_CARD, LOAN, PAY_LOAN,
+    enum Action { ISSUE, ONLINE, REISSUE, ONLINE_LIMIT, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM, CREDIT, PAY_CARD, LOAN, PAY_LOAN,
         BUY, SELL, BILL, SUBSCRIBE, PAUSE, RESUME, CANCEL }
     record Command(@NotNull Action action, UUID planId, @Size(max = 40) String title,
                    @Pattern(regexp = "[0-9]{1,7}([.][0-9]{1,2})?") String amount,

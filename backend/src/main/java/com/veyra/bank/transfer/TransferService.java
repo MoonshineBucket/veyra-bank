@@ -86,8 +86,12 @@ class TransferService {
         }
 
         if (customers.paused(owner)) throw new ResponseStatusException(FORBIDDEN, "payments_paused");
-        if (request.kind() == Kind.PURCHASE && cards.forAccount(account.id()).pinSet())
-            pins.verify(account.id(), request.pin());
+        if (request.kind() == Kind.PURCHASE) {
+            var card = cards.forAccount(account.id());
+            if ((card.singleLimit() != null || request.cardId() != null) && !card.id().equals(request.cardId()))
+                throw new ResponseStatusException(CONFLICT, "card_changed");
+            if (card.pinSet()) pins.verify(account.id(), request.pin());
+        }
         if (request.phone() != null && request.bank() == null) phones.verify(request.phone(), request.username());
         accounts.lockPair(posting.sourceId(), posting.destinationId());
         boolean purchase = request.kind() == Kind.PURCHASE;
@@ -125,6 +129,8 @@ class TransferService {
         var card = cards.lockForPayment(id);
         if (card.bankHold()) throw new ResponseStatusException(CONFLICT, "bank_hold");
         if (card.frozen()) throw new ResponseStatusException(CONFLICT, "card_frozen");
+        if (card.singleLimit() != null && amount.compareTo(new BigDecimal(card.singleLimit())) > 0)
+            throw new ResponseStatusException(CONFLICT, "single_limit");
         String limit = card.dailyLimit();
         if (limit != null && bookings.spentToday(id).add(amount).compareTo(new BigDecimal(limit)) > 0) {
             throw new ResponseStatusException(CONFLICT, "limit_exceeded");
@@ -143,7 +149,7 @@ class TransferService {
     }
 
     private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
-        if ((request.pin() != null && request.kind() != Kind.PURCHASE)
+        if (((request.pin() != null || request.cardId() != null) && request.kind() != Kind.PURCHASE)
                 || (request.bank() != null && request.phone() == null)
                 || (request.phone() != null && request.kind() != Kind.USER))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
@@ -167,6 +173,8 @@ class TransferService {
                         fx ? "Обмен " + account.currency() + " → " + target.currency() : "Между своими счетами");
             }
             case USER -> {
+                if (cards.forAccount(account.id()).singleLimit() != null)
+                    throw new ResponseStatusException(BAD_REQUEST, "online_only");
                 if (!account.currency().equals("RUB")) throw new ResponseStatusException(BAD_REQUEST, "rub_only");
                 if (customers.get(owner).guest()) throw new ResponseStatusException(FORBIDDEN, "login_required");
                 if (request.bank() != null)

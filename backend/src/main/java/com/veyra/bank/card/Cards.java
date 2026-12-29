@@ -21,7 +21,7 @@ public class Cards {
     private static final String CARD_FOR_ACCOUNT = """
             select id, account_id, last_four, frozen, design, daily_limit::text as daily_limit,
                    credit_limit::text as credit_limit, grace_until, coalesce(grace_until <= now(),false) as overdue, bank_hold,
-                   pin_hash is not null as pin_set
+                   pin_hash is not null as pin_set, single_limit::text as single_limit
             from payment_card where account_id = ?
             """;
 
@@ -31,6 +31,20 @@ public class Cards {
 
     public Card lockForPayment(UUID account) {
         return jdbc.sql(CARD_FOR_ACCOUNT + " for update").param(account).query(Card.class).single();
+    }
+
+    public void onlineLimit(UUID account, BigDecimal limit) {
+        jdbc.sql("update payment_card set single_limit=? where account_id=?").params(limit, account).update();
+    }
+
+    // Keep the account, PIN, purchase counters and any existing blocks.
+    public void reissue(UUID account, String suffix) {
+        jdbc.sql("""
+                update payment_card set id=gen_random_uuid(), last_four=?, demo_number=default,
+                    demo_code=lpad(((demo_code::integer+1+floor(random()*999)::integer)%1000)::text,3,'0'),
+                    expires=((now() at time zone 'UTC')+interval '5 years')::date
+                where account_id=? and single_limit is not null
+                """).params(suffix, account).update();
     }
 
     public void enableCredit(UUID account) {

@@ -29,7 +29,7 @@ class TransferController {
                    @Pattern(regexp = "[A-Za-z][A-Za-z0-9_]{2,23}") String username,
                    @NotNull @Pattern(regexp = "[0-9]{1,10}([.][0-9]{1,2})?") String amount,
                    Cashback.Category category, Integer expectedRate, @Size(max = 40) String phone,
-                   @Size(max = 16) String bank, @Pattern(regexp = "[0-9]{4}") String pin) {
+                   @Size(max = 16) String bank, @Pattern(regexp = "[0-9]{4}") String pin, UUID cardId) {
         @Override public String toString() { return "Request[" + kind + "]"; }
     }
 

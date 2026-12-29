@@ -37,6 +37,17 @@ class DemoWalletFactory {
         var employer = new UUID(0, 2);
         var shop = new UUID(0, 3);
         var now = OffsetDateTime.now(ZoneOffset.UTC);
+        // Six completed months add variety to the charts and net to zero on the current account.
+        int[] salaries = {60000, 48000, 53500, 60500, 48000, 47000};
+        int[] spending = {43000, 60000, 49500, 48000, 42500, 74000};
+        for (int i = 0; i < salaries.length; i++) {
+            var month = now.withDayOfMonth(1).minusMonths(6 - i);
+            ledger.openingEntry(employer, current, String.valueOf(salaries[i]), "Зарплата", month);
+            ledger.openingEntry(current, shop, "850", "Интернет", month.plusDays(2));
+            ledger.openingEntry(current, shop, "7150", "ЖКХ", month.plusDays(5));
+            ledger.openingEntry(current, shop, String.valueOf(spending[i] / 2), "Супермаркет", month.plusDays(9));
+            ledger.openingEntry(current, shop, String.valueOf(spending[i] / 2 - 8000), "Магазин одежды", month.plusDays(14));
+        }
         ledger.openingEntry(employer, savings, "45000.00", "Пополнение", now.minusDays(9));
         ledger.openingEntry(employer, current, "85000.00", "Зарплата", now.minusDays(5));
         ledger.openingEntry(current, shop, "1300.00", "Подписки", now.minusDays(3));

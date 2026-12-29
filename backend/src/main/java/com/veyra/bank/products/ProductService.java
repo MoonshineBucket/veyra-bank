@@ -65,7 +65,8 @@ class ProductService {
             case BUY, SELL -> market.trade(owner, command, amount(command));
             case BILL, SUBSCRIBE -> bills.create(owner, command, amount(command));
             case PAUSE, RESUME, CANCEL -> bills.change(owner, command);
-            case ISSUE, CREDIT -> issue(owner, command);
+            case ISSUE, CREDIT, ONLINE -> issue(owner, command);
+            case REISSUE, ONLINE_LIMIT -> changeOnline(owner, command);
             case PAY_CARD -> payCard(owner, primary, bookingKey, command);
             case LOAN -> {
                 var value = amount(command);
@@ -96,6 +97,9 @@ class ProductService {
             case RESUME -> "Подписка возобновлена";
             case CANCEL -> "Подписка отменена";
             case ISSUE -> "Выпущена виртуальная карта";
+            case ONLINE -> "Выпущена интернет-карта";
+            case ONLINE_LIMIT -> "Изменён лимит интернет-карты";
+            case REISSUE -> "Интернет-карта перевыпущена";
             case CREDIT -> "Выпущена кредитная карта";
             case PAY_CARD -> "Внесён платёж по кредитной карте";
             case LOAN -> "Кредит зачислен на основной счёт";
@@ -117,16 +121,33 @@ class ProductService {
         if (credit && existing.stream().anyMatch(a -> accounts.isCredit(a.id())))
             throw new ResponseStatusException(CONFLICT, "credit_active");
         if (existing.size() >= 10) throw new ResponseStatusException(CONFLICT, "too_many_cards");
-        var used = existing.stream().map(account -> cards.forAccount(account.id()).lastFour()).toList();
+        String suffix = nextSuffix(owner);
+        boolean online = request.action() == ProductController.Action.ONLINE;
+        var account = credit ? accounts.open(owner, WalletAccounts.Kind.CREDIT, "Кредитная карта")
+                : accounts.open(owner, WalletAccounts.Kind.EXTRA, online ? "Интернет-карта" : "Карта • " + suffix, request.currency());
+        cards.issue(account, suffix, credit ? Card.Design.SUNSET : request.design());
+        if (credit) cards.enableCredit(account);
+        if (online) cards.onlineLimit(account, amount(request));
+        return account;
+    }
+
+    private UUID changeOnline(UUID owner, Command request) {
+        var card = accounts.forOwner(owner).stream().map(a -> cards.forAccount(a.id()))
+                .filter(c -> c.id().equals(request.planId()) && c.singleLimit() != null).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "online_card_not_found"));
+        if (request.action() == ProductController.Action.REISSUE)
+            cards.reissue(card.accountId(), nextSuffix(owner));
+        else cards.onlineLimit(card.accountId(), amount(request));
+        return card.accountId();
+    }
+
+    private String nextSuffix(UUID owner) {
+        var used = accounts.forOwner(owner).stream().map(account -> cards.forAccount(account.id()).lastFour()).toList();
         String suffix;
         do {
             suffix = String.valueOf(ThreadLocalRandom.current().nextInt(1000, 10000));
         } while (used.contains(suffix));
-        var account = credit ? accounts.open(owner, WalletAccounts.Kind.CREDIT, "Кредитная карта")
-                : accounts.open(owner, WalletAccounts.Kind.EXTRA, "Карта • " + suffix, request.currency());
-        cards.issue(account, suffix, credit ? Card.Design.SUNSET : request.design());
-        if (credit) cards.enableCredit(account);
-        return account;
+        return suffix;
     }
 
     private UUID payCard(UUID owner, UUID primary, UUID key, Command command) {

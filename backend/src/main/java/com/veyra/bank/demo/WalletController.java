@@ -6,6 +6,7 @@ import com.veyra.bank.auth.Customer;
 import com.veyra.bank.auth.Customers;
 import com.veyra.bank.card.Card;
 import com.veyra.bank.card.Cards;
+import com.veyra.bank.ledger.Activity;
 import com.veyra.bank.ledger.Bookings;
 import com.veyra.bank.ledger.Exchange;
 import com.veyra.bank.ledger.Expenses;
@@ -24,6 +25,9 @@ import com.veyra.bank.transfer.Cashback;
 import com.veyra.bank.transfer.Schedules;
 import com.veyra.bank.transfer.Templates;
 import jakarta.validation.Valid;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import tools.jackson.databind.ObjectMapper;
+import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -64,6 +68,9 @@ class WalletController {
     private final Schedules schedules;
     private final Templates templates;
     private final Expenses expenses;
+    private final Activity activity;
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
     private final Insights insights;
     private final Loans loans;
     private final Market market;
@@ -81,14 +88,45 @@ class WalletController {
                 bookings.rewards(owner).toPlainString(), plans.active(owner), templates.list(owner),
                 inbox.latest(owner), devices.status(principal), cashback.program(owner), schedules.list(owner),
                 loans.active(owner), insights.rewards(owner), market.portfolio(owner), bills.list(owner),
-                purchases.list(owner), family.overview(owner));
+                purchases.list(owner), family.overview(owner),
+                json.readValue(jdbc.sql("select home_layout::text from customer where id=?").param(owner)
+                        .query(String.class).single(), Layout.class));
     }
 
     private Details details(Account account) {
         var statement = ledger.statementFor(account.id());
         return new Details(account, cards.forAccount(account.id()), statement.balance().toPlainString(),
                 statement.entries().stream().map(Operation::from).toList(), bookings.spentToday(account.id()).toPlainString(),
-                expenses.daily(account.id()));
+                expenses.daily(account.id()), expenses.monthly(account.id()));
+    }
+
+    record Results(List<Operation> items, UUID next) {}
+
+    @PostMapping("/accounts/{id}/history")
+    @Transactional(readOnly = true)
+    Results history(Principal user, @PathVariable UUID id, @Valid @RequestBody Activity.Filter filter) {
+        if (!accounts.owns(UUID.fromString(user.getName()), id))
+            throw new ResponseStatusException(NOT_FOUND, "account_not_found");
+        var page = activity.search(id, filter);
+        return new Results(page.items().stream().map(Operation::from).toList(), page.next());
+    }
+
+    enum Shortcut { OWN, TOP_UP, PURCHASE, phone, EXCHANGE, bill, qr, templates }
+    enum Widget { recent, spending }
+    record Layout(@NotNull @Size(min = 3, max = 3) List<@NotNull Shortcut> actions,
+                  @NotNull @Size(max = 2) List<@NotNull Widget> widgets) {}
+
+    @PutMapping("/home")
+    @ResponseStatus(NO_CONTENT)
+    @Transactional
+    void home(Principal user, @Valid @RequestBody Layout layout) {
+        if (layout.actions().stream().distinct().count() != 3 ||
+                layout.widgets().stream().distinct().count() != layout.widgets().size())
+            throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
+        var owner = UUID.fromString(user.getName());
+        jdbc.sql("update customer set home_layout=cast(? as jsonb) where id=?")
+                .params(json.writeValueAsString(layout), owner).update();
+        events.publishEvent(new WalletChanged(owner));
     }
 
     record ProfileEdit(@NotBlank @Size(max = 32) @Pattern(regexp = "[^\\p{Cc}\\p{Cf}]+") String displayName,
@@ -128,11 +166,11 @@ class WalletController {
     record DailyLimit(@NotNull @Pattern(regexp = "NONE|[0-9]{1,9}([.][0-9]{1,2})?") String amount) {}
     record CardStatus(@NotNull Boolean frozen) {}
     record Details(Account account, Card card, String balance, List<Operation> operations, String spentToday,
-                   List<Expenses.Daily> expenses) {}
+                   List<Expenses.Daily> expenses, List<Expenses.Month> months) {}
     record Wallet(boolean demo, Customer customer, List<Details> accounts, Map<String, Integer> rates,
                   String rewards, List<Plan> plans, List<Templates.Saved> templates,
                   List<Inbox.Notice> notices, Devices.Status push, Cashback.Program cashback,
                   List<Schedules.Plan> schedules, Loans.Loan loan, List<Insights.Earned> rewardsHistory,
                   Market.Portfolio portfolio, List<Bills.Bill> subscriptions,
-                  List<Purchases.Claim> claims, Family.Overview family) {}
+                  List<Purchases.Claim> claims, Family.Overview family, Layout home) {}
 }

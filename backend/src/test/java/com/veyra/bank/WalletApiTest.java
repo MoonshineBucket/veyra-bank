@@ -404,10 +404,19 @@ class WalletApiTest {
         var after = accounts(auth).get(0);
         assertThat(after.path("operations").size()).isEqualTo(20);
         var rows = after.path("expenses");
-        assertThat(rows.size()).isEqualTo(5);
-        var sum = java.math.BigDecimal.ZERO;
-        for (var row : rows) sum = sum.add(new java.math.BigDecimal(row.path("amount").asString()));
-        assertThat(sum).isEqualByComparingTo("4648.75");
+        var recent = java.math.BigDecimal.ZERO;
+        var count = 0;
+        for (var row : rows) {
+            if (row.path("age").asInt() >= 7) continue;
+            recent = recent.add(new java.math.BigDecimal(row.path("amount").asString()));
+            count++;
+        }
+        assertThat(count).isEqualTo(5);
+        assertThat(recent).isEqualByComparingTo("4648.75");
+        assertThat(after.path("months").size()).isEqualTo(7);
+        assertThat(after.at("/months/1/income").asString()).isEqualTo("48000.00");
+        assertThat(after.at("/months/1/spent").asString()).isEqualTo("60000.00");
+        assertThat(after.path("balance").asString()).isEqualTo("79851.25");
         assertThat(accounts(auth).get(1).path("expenses").size()).isZero();
     }
 
@@ -1041,5 +1050,119 @@ class WalletApiTest {
         family(member,UUID.randomUUID(),action.formatted("LEAVE")).andExpect(status().isNoContent());
         family(member,UUID.randomUUID(),action.formatted("SPEND")).andExpect(status().isForbidden());
         assertThat(wallet(member).at("/family/account").isNull()).isTrue();
+    }
+
+    @Test
+    void homeLayoutIsPrivateAndRejectsDuplicateOrUnknownActions() throws Exception {
+        var user = session("demo", null);
+        var layout = """
+                {"actions":["bill","qr","TOP_UP"],"widgets":["spending"]}
+                """;
+        update(user, "home", layout).andExpect(status().isNoContent());
+        update(user, "home", layout.replace("bill","qr")).andExpect(status().isBadRequest());
+        update(user, "home", layout.replace("bill","admin")).andExpect(status().isBadRequest());
+        update(user, "home", layout.replace("spending","recent\",\"recent")).andExpect(status().isBadRequest());
+        assertThat(wallet(user).at("/home/actions/0").asString()).isEqualTo("bill");
+        assertThat(wallet(user).at("/home/widgets").size()).isOne();
+        assertThat(wallet(session("demo", null)).at("/home/actions/0").asString()).isEqualTo("OWN");
+    }
+
+    @Test
+    void historyPagesTiedDatesWithoutLosingEntriesAndOnlyReadsOwnAccount() throws Exception {
+        var user = session("demo", null);
+        var account = id(accounts(user), 2);
+        var path = "accounts/" + account + "/history";
+        jdbc.sql("""
+                insert into ledger_transfer(id,source_id,destination_id,currency,amount,description,booked_at)
+                select gen_random_uuid(),?,'00000000-0000-0000-0000-000000000006','USD',2.50,'Такси',
+                       '2025-01-31 23:59:59+00' from generate_series(1,34)
+                """).param(UUID.fromString(account)).update();
+        var filter = """
+                {"query":"транспорт","type":"OUT","from":"2025-01-31","to":"2025-01-31","min":"2.50","max":"2.50"}
+                """.strip();
+        send(session("demo", null), path, filter).andExpect(status().isNotFound());
+        var first = body(send(user, path, filter));
+        assertThat(first.path("items").size()).isEqualTo(30);
+        var cursor = first.path("next").asString();
+        var more = filter.replace("}", ",\"before\":\"" + cursor + "\"}");
+        var last = body(send(user, path, more));
+        assertThat(last.path("items").size()).isEqualTo(4);
+        assertThat(last.path("next").isNull()).isTrue();
+        var ids = new java.util.HashSet<String>();
+        for (var page : java.util.List.of(first, last))
+            page.path("items").forEach(i -> ids.add(i.path("id").asString()));
+        assertThat(ids).hasSize(34);
+        assertThat(body(send(user, path, filter.replace("OUT","IN"))).path("items").size()).isZero();
+        assertThat(body(send(user, path, filter.replace("транспорт","%"))).path("items").size()).isZero();
+        send(user, path, "{\"min\":\"42\",\"max\":\"1\"}").andExpect(status().isBadRequest());
+        send(user, path, "{\"from\":\"2025-02-01\",\"to\":\"2025-01-31\"}").andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void calendarMonthsIncludeEmptyMonthsAndExcludeReversedPurchases() throws Exception {
+        var user = session("demo", null);
+        var account = id(accounts(user), 2);
+        var path = "accounts/" + account + "/history";
+        jdbc.sql("""
+                insert into ledger_transfer(id,source_id,destination_id,currency,amount,description,booked_at)
+                values(gen_random_uuid(),?,'00000000-0000-0000-0000-000000000006','USD',9.50,'Такси',
+                       date_trunc('month',now(),'UTC') - interval '1 second')
+                """).param(UUID.fromString(account)).update();
+        body(transfer(user, UUID.randomUUID(),
+                "{\"kind\":\"TOP_UP\",\"accountId\":\"" + account + "\",\"amount\":\"20\"}"));
+        var purchase = buy(user, account, "CAFE", "4.00");
+        var months = accounts(user).at("/2/months");
+        assertThat(months.size()).isEqualTo(7);
+        assertThat(months.at("/4/spent").asString()).isEqualTo("0.00");
+        assertThat(months.at("/5/spent").asString()).isEqualTo("9.50");
+        assertThat(months.at("/6/spent").asString()).isEqualTo("4.00");
+        assertThat(months.at("/6/income").asString()).isEqualTo("20.00");
+        var cashback = "{\"type\":\"CASHBACK\"}";
+        assertThat(body(send(user, path, cashback)).path("items").size()).isOne();
+        send(user, "purchases/" + purchase.path("id").asString(), "{\"action\":\"REFUND\"}")
+                .andExpect(status().isNoContent());
+        assertThat(accounts(user).at("/2/months/6/spent").asString()).isEqualTo("0.00");
+        assertThat(body(send(user, path, cashback)).path("items").size()).isZero();
+        assertThat(body(send(user, path, "{\"type\":\"REFUND\"}")).path("items").size()).isOne();
+    }
+
+    @Test
+    void onlineCardReissueInvalidatesOldCardAndRetainsControlsAndHistory() throws Exception {
+        var user = session("demo", null);
+        var issue = """
+                {"action":"ONLINE","design":"IRIS","currency":"RUB","amount":"200"}
+                """;
+        var account = body(product(user, UUID.randomUUID(), issue)).path("id").asString();
+        var original = accounts(user).at("/4/card/id").asString();
+        var details = "accounts/" + account + "/details";
+        var number = body(send(user, details, "{}")).path("number").asString();
+        var pay = """
+                {"kind":"PURCHASE","accountId":"%s","cardId":"%s","amount":"210"}
+                """.formatted(account, original);
+        body(transfer(user, UUID.randomUUID(),
+                "{\"kind\":\"TOP_UP\",\"accountId\":\"" + account + "\",\"amount\":\"500\"}"));
+        transfer(user, UUID.randomUUID(), pay).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("single_limit"));
+        var limit = "{\"action\":\"ONLINE_LIMIT\",\"planId\":\"" + original + "\",\"amount\":\"250\"}";
+        body(product(user, UUID.randomUUID(), limit));
+        body(transfer(user, UUID.randomUUID(), pay));
+        var renew = "{\"action\":\"REISSUE\",\"planId\":\"" + original + "\"}";
+        product(session("demo", null), UUID.randomUUID(), renew).andExpect(status().isNotFound());
+        freeze(user, account, true).andExpect(status().isNoContent());
+        var key = UUID.randomUUID();
+        body(product(user, key, renew));
+        var changed = body(send(user, details, "{}")).path("number").asString();
+        assertThat(changed).isNotEqualTo(number);
+        body(product(user, key, renew));
+        assertThat(body(send(user, details, "{}")).path("number").asString()).isEqualTo(changed);
+        var updated = accounts(user).get(4);
+        assertThat(updated.at("/card/frozen").asBoolean()).isTrue();
+        assertThat(updated.at("/card/singleLimit").asString()).isEqualTo("250.00");
+        assertThat(updated.path("balance").asString()).isEqualTo("290.00");
+        assertThat(updated.path("operations").size()).isEqualTo(2);
+        transfer(user, UUID.randomUUID(), pay).andExpect(jsonPath("$.error").value("card_changed"));
+        transfer(user, UUID.randomUUID(), pay.replace(original, updated.at("/card/id").asString()))
+                .andExpect(jsonPath("$.error").value("card_frozen"));
+        product(user, UUID.randomUUID(), renew).andExpect(status().isNotFound());
     }
 }
