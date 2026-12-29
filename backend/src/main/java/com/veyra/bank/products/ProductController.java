@@ -25,10 +25,12 @@ class ProductController {
         return new Result(service.apply(UUID.fromString(principal.getName()), key, command));
     }
 
-    enum Action { ISSUE, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM, CREDIT, PAY_CARD, LOAN, PAY_LOAN }
+    enum Action { ISSUE, GOAL, DEPOSIT, SAVE, CLOSE, REDEEM, CREDIT, PAY_CARD, LOAN, PAY_LOAN,
+        BUY, SELL, BILL, SUBSCRIBE, PAUSE, RESUME, CANCEL }
     record Command(@NotNull Action action, UUID planId, @Size(max = 40) String title,
                    @Pattern(regexp = "[0-9]{1,7}([.][0-9]{1,2})?") String amount,
-                   String currency, Card.Design design, Integer months, Integer installment) {}
+                   String currency, Card.Design design, Integer months, Integer installment,
+                   @Size(max = 12) String code, @Size(max = 20) String reference, Integer units) {}
     record Quote(@NotNull @Pattern(regexp = "[0-9]{1,6}([.][0-9]{1,2})?") String amount,
                  @NotNull Integer months) {}
 

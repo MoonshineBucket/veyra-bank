@@ -3,6 +3,7 @@ package com.veyra.bank.transfer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
@@ -27,7 +28,7 @@ class TransferController {
     record Request(@NotNull Kind kind, @NotNull UUID accountId, UUID destinationId,
                    @Pattern(regexp = "[A-Za-z][A-Za-z0-9_]{2,23}") String username,
                    @NotNull @Pattern(regexp = "[0-9]{1,10}([.][0-9]{1,2})?") String amount,
-                   Cashback.Category category, Integer expectedRate) {}
+                   Cashback.Category category, Integer expectedRate, @Size(max = 40) String phone) {}
 
     record Receipt(UUID id, String cashback, Integer rate) {}
 }

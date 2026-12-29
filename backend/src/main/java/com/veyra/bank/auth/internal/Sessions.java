@@ -7,6 +7,7 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticatedPrincipal;
 import org.springframework.security.oauth2.server.resource.introspection.BadOpaqueTokenException;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.stereotype.Service;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -38,15 +39,17 @@ class Sessions implements OpaqueTokenIntrospector {
     @Override
     public OAuth2AuthenticatedPrincipal introspect(String token) {
         var session = jdbc.sql("""
-                select customer_id, session_id from login_session where token_hash = ? and expires_at > now()
+                select customer_id, session_id, is_admin as admin from login_session s
+                join customer c on c.id=s.customer_id where token_hash = ? and expires_at > now()
                 """).param(digest(token)).query(Login.class).optional()
                 .orElseThrow(() -> new BadOpaqueTokenException("Invalid or expired session"));
         String owner = session.customerId().toString();
         return new DefaultOAuth2AuthenticatedPrincipal(owner,
-                Map.of("sub", owner, "sid", session.sessionId()), List.of());
+                Map.of("sub", owner, "sid", session.sessionId()), session.admin()
+                ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of());
     }
 
-    private record Login(UUID customerId, UUID sessionId) {}
+    private record Login(UUID customerId, UUID sessionId, boolean admin) {}
 
     void revoke(String token) {
         jdbc.sql("delete from login_session where token_hash = ?").param(digest(token)).update();

@@ -37,6 +37,8 @@ class ProductService {
     private final Bookings bookings;
     private final Plans plans;
     private final Loans loans;
+    private final Market market;
+    private final Bills bills;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final ApplicationEventPublisher events;
@@ -53,10 +55,16 @@ class ProductService {
             return rs.getObject("result_id", UUID.class);
         }).optional();
         if (saved.isPresent()) return saved.get();
+        if (customers.paused(owner) && command.action() != ProductController.Action.CANCEL
+                && command.action() != ProductController.Action.PAUSE)
+            throw new ResponseStatusException(FORBIDDEN, "payments_paused");
         var primary = accounts.current(owner).orElseThrow();
         // Product commands and /transfers have independent idempotency namespaces.
         var bookingKey = UUID.randomUUID();
         UUID result = switch (command.action()) {
+            case BUY, SELL -> market.trade(owner, command, amount(command));
+            case BILL, SUBSCRIBE -> bills.create(owner, command, amount(command));
+            case PAUSE, RESUME, CANCEL -> bills.change(owner, command);
             case ISSUE, CREDIT -> issue(owner, command);
             case PAY_CARD -> payCard(owner, primary, bookingKey, command);
             case LOAN -> {
@@ -80,6 +88,13 @@ class ProductService {
         jdbc.sql("insert into product_request (customer_id, request_key, payload, result_id) values (?, ?, cast(? as jsonb), ?)")
                 .params(owner, key, payload, result).update();
         events.publishEvent(new WalletChanged(owner, switch (command.action()) {
+            case BUY -> "Акции куплены";
+            case SELL -> "Акции проданы";
+            case BILL -> "Услуга оплачена";
+            case SUBSCRIBE -> "Подписка оформлена";
+            case PAUSE -> "Подписка приостановлена";
+            case RESUME -> "Подписка возобновлена";
+            case CANCEL -> "Подписка отменена";
             case ISSUE -> "Выпущена виртуальная карта";
             case CREDIT -> "Выпущена кредитная карта";
             case PAY_CARD -> "Внесён платёж по кредитной карте";

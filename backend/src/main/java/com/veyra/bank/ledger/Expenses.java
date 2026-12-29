@@ -21,6 +21,9 @@ public class Expenses {
                 select (now() at time zone 'UTC')::date - (booked_at at time zone 'UTC')::date as age,
                        case description
                            when 'Супермаркет' then 'Продукты'
+                           when 'Мобильная связь' then 'Услуги'
+                           when 'Интернет' then 'Услуги'
+                           when 'ЖКХ' then 'Услуги'
                            when 'Такси' then 'Транспорт'
                            when 'Кофейня' then 'Кафе и рестораны'
                            when 'Кинотеатр' then 'Развлечения'
@@ -32,7 +35,7 @@ public class Expenses {
                        sum(amount)::text as amount, count(*)::int as purchases
                   from ledger_transfer
                  where source_id = ?
-                   and (destination_id in (?, ?, ?) or description = 'Перевод Veyra')
+                   and (destination_id in (?, ?, ?) or description in ('Перевод Veyra','Мобильная связь','Интернет','ЖКХ'))
                    and booked_at >= (date_trunc('day', now() at time zone 'UTC') - interval '59 days') at time zone 'UTC'
                    and booked_at <= clock_timestamp()
                  group by 1, 2 order by 1, 2

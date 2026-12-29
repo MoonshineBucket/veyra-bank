@@ -18,13 +18,20 @@ public class Customers {
                 .param(customer).query(UUID.class).single();
     }
 
+    public boolean paused(UUID owner) {
+        return jdbc.sql("select payments_paused from customer where id=?").param(owner).query(Boolean.class).single();
+    }
+
     public void customize(UUID id, String displayName, String avatar, boolean privateMode) {
         jdbc.sql("update customer set display_name = ?, avatar = ?, private_mode = ? where id = ?")
                 .params(displayName, avatar, privateMode, id).update();
     }
 
     public Customer get(UUID id) {
-        return jdbc.sql("select id, username, display_name, avatar, private_mode from customer where id = ?")
+        return jdbc.sql("""
+                select id, username, display_name, avatar, private_mode, p.phone, is_admin as admin, payments_paused
+                from customer left join phone_alias p on p.owner_id=id where id = ?
+                """)
                 .param(id).query(Customer.class).single();
     }
 

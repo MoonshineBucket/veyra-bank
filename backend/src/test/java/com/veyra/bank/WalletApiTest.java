@@ -783,4 +783,133 @@ class WalletApiTest {
         assertThat(result.at("/rewardsHistory/1/points").asString()).isEqualTo("3.00");
         assertThat(result.path("rewards").asString()).isEqualTo("5.00");
     }
+
+    @Autowired com.veyra.bank.products.Bills bills;
+
+    private ResultActions send(String auth, String path, String data) throws Exception {
+        return mvc.perform(post("/api/v1/" + path).header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content(data));
+    }
+
+    @Test
+    void phoneTransfersCheckTheCurrentBindingAndNeverExposeTheDirectory() throws Exception {
+        var sender = session("register", "dialer");
+        var receiver = session("register", "contact");
+        var number = "{\"phone\":\"8 (000) 111-22-33\"}";
+        update(session("demo", null), "phone", number).andExpect(status().isForbidden());
+        update(receiver, "phone", "{\"phone\":\"123\"}").andExpect(status().isBadRequest());
+        update(receiver, "phone", number).andExpect(status().isNoContent());
+        update(sender, "phone", number).andExpect(status().isConflict());
+        assertThat(wallet(receiver).at("/customer/phone").asString()).isEqualTo("+70001112233");
+        send(receiver, "phone/resolve", number).andExpect(status().isNotFound());
+        var found = body(send(sender, "phone/resolve", "{\"phone\":\"0001112233\"}"));
+        assertThat(found.get("username").asString()).isEqualTo("contact");
+        assertThat(found.size()).isEqualTo(2);
+        var order = """
+            {"kind":"USER","accountId":"%s","username":"contact","phone":"+70001112233","amount":"25"}
+            """.formatted(id(accounts(sender), 0));
+        var key = UUID.randomUUID();
+        var receipt = body(transfer(sender, key, order));
+        mvc.perform(delete("/api/v1/phone").header("Authorization", receiver)).andExpect(status().isNoContent());
+        update(session("register","moved"), "phone", number).andExpect(status().isNoContent());
+        assertThat(body(transfer(sender, key, order))).isEqualTo(receipt);
+        transfer(sender, UUID.randomUUID(), order).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("phone_changed"));
+        assertThat(accounts(sender).at("/0/balance").asString()).isEqualTo("80394.50");
+        assertThat(accounts(receiver).at("/0/balance").asString()).isEqualTo("80444.50");
+        assertThat(accounts(receiver).at("/0/operations/0/description").asString()).doesNotContain("1112233");
+    }
+
+    @Test
+    void investmentsCheckPriceOwnershipAndIdempotency() throws Exception {
+        var auth = session("demo", null);
+        var price = wallet(auth).at("/portfolio/positions/0/price").asString();
+        String trade = """
+                {"action":"BUY","code":"LUMA","units":2,"amount":"%s"}
+                """.formatted(price);
+        product(auth, UUID.randomUUID(), trade.replace(price,"1.00")).andExpect(status().isConflict());
+        var key = UUID.randomUUID();
+        var id = body(product(auth, key, trade));
+        assertThat(body(product(auth, key, trade))).isEqualTo(id);
+        var portfolio = wallet(auth).get("portfolio");
+        assertThat(portfolio.at("/positions/0/units").asInt()).isEqualTo(2);
+        assertThat(portfolio.get("chart").size()).isEqualTo(30);
+        assertThat(portfolio.path("profit").asString()).isEqualTo("0.00");
+        var sell = trade.replace("BUY", "SELL");
+        product(auth, UUID.randomUUID(), sell.replace(":2,",":3,")).andExpect(status().isConflict());
+        body(product(auth, UUID.randomUUID(), sell));
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80419.50");
+        assertThat(wallet(auth).at("/portfolio/value").asString()).isEqualTo("0.00");
+    }
+
+    @Test
+    void subscriptionsRemindOnceAndCollectOnce() throws Exception {
+        var auth = session("demo", null);
+        String bill = """
+                {"action":"SUBSCRIBE","amount":"199.50","reference":"001122","code":"INTERNET"}
+                """;
+        var id = UUID.fromString(body(product(auth, UUID.randomUUID(), bill)).path("id").asString());
+        product(auth, UUID.randomUUID(), bill).andExpect(status().isConflict());
+        var pause = "{\"action\":\"PAUSE\",\"planId\":\"" + id + "\"}";
+        product(session("demo", null), UUID.randomUUID(), pause).andExpect(status().isNotFound());
+        body(product(auth, UUID.randomUUID(), pause));
+        assertThat(wallet(auth).at("/subscriptions/0/status").asString()).isEqualTo("PAUSED");
+        body(product(auth, UUID.randomUUID(), pause.replace("PAUSE","RESUME")));
+        jdbc.sql("update recurring_bill set next_due=(now() at time zone 'UTC')::date+1 where id=?").param(id).update();
+        bills.processDue();
+        bills.processDue();
+        var w = wallet(auth);
+        assertThat(w.at("/subscriptions/0/reminded").asBoolean()).isTrue();
+        assertThat(w.at("/notices/0/title").asString()).contains("Завтра");
+        assertThat(w.at("/notices/1/title").asString()).doesNotContain("Завтра");
+        assertThat(w.at("/accounts/0/balance").asString()).isEqualTo("80419.50");
+        String due = "update recurring_bill set next_due=(now() at time zone 'UTC')::date where id=?";
+        jdbc.sql(due).param(id).update();
+        bills.processDue();
+        bills.processDue();
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80220.00");
+        jdbc.sql(due.replace("set next_due","set amount=1000000, next_due")).param(id).update();
+        bills.processDue();
+        assertThat(wallet(auth).at("/subscriptions/0/status").asString()).isEqualTo("FAILED");
+        body(product(auth, UUID.randomUUID(), pause.replace("PAUSE","CANCEL")));
+        body(product(auth, UUID.randomUUID(), bill.replace("SUBSCRIBE","BILL")));
+        assertThat(wallet(auth).get("subscriptions").size()).isZero();
+        assertThat(accounts(auth).at("/0/balance").asString()).isEqualTo("80020.50");
+    }
+
+    @Test
+    void staffActionsAreProtectedScopedAndAudited() throws Exception {
+        var operator = session("register", "supportstaff");
+        var user = session("demo", null);
+        var admin = get("/api/v1/admin");
+        mvc.perform(admin.header("Authorization", user)).andExpect(status().isForbidden());
+        jdbc.sql("update customer set is_admin=true where username='supportstaff'").update();
+        body(mvc.perform(get("/api/v1/admin").header("Authorization", operator)));
+        var question = "{\"text\":\"Как изменить лимит карты?\"}";
+        assertThat(body(send(user, "support", question)).at("/1/sender").asString()).isEqualTo("BOT");
+        assertThat(body(mvc.perform(get("/api/v1/support").header("Authorization", operator))).size()).isZero();
+        var path = "admin/" + wallet(user).at("/customer/id").asString();
+        var pause = "{\"action\":\"PAUSE\"}";
+        send(user, path, pause).andExpect(status().isForbidden());
+        send(operator, path, pause).andExpect(status().isNoContent());
+        transfer(user, UUID.randomUUID(), own(accounts(user),"10")).andExpect(status().isForbidden());
+        send(operator, path, pause.replace("PAUSE","RESUME")).andExpect(status().isNoContent());
+        var hold = "{\"action\":\"HOLD\",\"target\":\"%s\"}";
+        send(operator, path, hold.formatted(id(accounts(operator),0))).andExpect(status().isNotFound());
+        var account = id(accounts(user),0);
+        send(operator, path, hold.formatted(account)).andExpect(status().isNoContent());
+        update(user, "accounts/" + account + "/card", "{\"frozen\":false}").andExpect(status().isNoContent());
+        transfer(user, UUID.randomUUID(), """
+                {"kind":"PURCHASE","accountId":"%s","amount":"5"}
+                """.formatted(account)).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("bank_hold"));
+        send(operator, path, hold.replace("HOLD","REVIEW").formatted(UUID.randomUUID())).andExpect(status().isNotFound());
+        send(operator, path, hold.replace("HOLD","REVIEW").formatted(
+                accounts(user).at("/0/operations/0/id").asString())).andExpect(status().isNoContent());
+        send(operator, path, "{\"action\":\"REPLY\",\"text\":\"Проверено\"}").andExpect(status().isNoContent());
+        var file = body(mvc.perform(get("/api/v1/" + path).header("Authorization", operator)));
+        assertThat(file.at("/messages/2/sender").asString()).isEqualTo("OPERATOR");
+        assertThat(file.get("audit").size()).isEqualTo(5);
+        jdbc.sql("update customer set is_admin=false where username='supportstaff'").update();
+        mvc.perform(get("/api/v1/admin").header("Authorization", operator)).andExpect(status().isForbidden());
+    }
 }

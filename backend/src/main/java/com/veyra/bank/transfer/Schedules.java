@@ -47,7 +47,7 @@ public class Schedules {
                        String status, String failure) {
         Request order() {
             return new Request(username == null ? Kind.OWN : Kind.USER, accountId, destinationId, username,
-                    amount, null, null);
+                    amount, null, null, null);
         }
 
         // Anchor to the first day of payment, so Jan 31 → Feb 28 → Mar 31.
@@ -95,7 +95,7 @@ public class Schedules {
         if (previous.isPresent()) {
             var p = previous.get();
             var normalized = new Request(order.kind(), order.accountId(), order.destinationId(), username,
-                    amount.toPlainString(), null, null);
+                    amount.toPlainString(), null, null, null);
             if (!p.order().equals(normalized) || !p.firstDue().isEqual(first) || p.frequency() != draft.frequency())
                 throw new ResponseStatusException(CONFLICT, "key_reused");
             return;

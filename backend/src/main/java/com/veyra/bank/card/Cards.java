@@ -20,7 +20,7 @@ public class Cards {
 
     private static final String CARD_FOR_ACCOUNT = """
             select id, account_id, last_four, frozen, design, daily_limit::text as daily_limit,
-                   credit_limit::text as credit_limit, grace_until, coalesce(grace_until <= now(),false) as overdue
+                   credit_limit::text as credit_limit, grace_until, coalesce(grace_until <= now(),false) as overdue, bank_hold
             from payment_card where account_id = ?
             """;
 

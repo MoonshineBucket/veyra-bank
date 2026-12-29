@@ -33,6 +33,7 @@ class TransferService {
 
     private final Cashback cashback;
     private final Customers customers;
+    private final Phones phones;
     private final WalletAccounts accounts;
     private final Bookings bookings;
     private final Ledger ledger;
@@ -40,7 +41,7 @@ class TransferService {
     private final ApplicationEventPublisher events;
 
     BigDecimal validateTemplate(UUID owner, Request request) {
-        if (request.kind() == Kind.TOP_UP || request.kind() == Kind.PURCHASE)
+        if (request.phone() != null || request.kind() == Kind.TOP_UP || request.kind() == Kind.PURCHASE)
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         var amount = amount(request);
         var mine = accounts.forOwner(owner);
@@ -82,6 +83,8 @@ class TransferService {
             return id;
         }
 
+        if (customers.paused(owner)) throw new ResponseStatusException(FORBIDDEN, "payments_paused");
+        if (request.phone() != null) phones.verify(request.phone(), request.username());
         accounts.lockPair(posting.sourceId(), posting.destinationId());
         boolean purchase = request.kind() == Kind.PURCHASE;
         var balance = ledger.statementFor(account.id()).balance();
@@ -116,6 +119,7 @@ class TransferService {
 
     private BigDecimal checkCard(UUID id, BigDecimal amount, BigDecimal balance) {
         var card = cards.lockForPayment(id);
+        if (card.bankHold()) throw new ResponseStatusException(CONFLICT, "bank_hold");
         if (card.frozen()) throw new ResponseStatusException(CONFLICT, "card_frozen");
         String limit = card.dailyLimit();
         if (limit != null && bookings.spentToday(id).add(amount).compareTo(new BigDecimal(limit)) > 0) {
@@ -135,6 +139,8 @@ class TransferService {
     }
 
     private Booking posting(UUID owner, UUID id, Request request, BigDecimal amount, Account account, List<Account> mine) {
+        if (request.phone() != null && request.kind() != Kind.USER)
+            throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         if (request.kind() != Kind.PURCHASE && (request.category() != null || request.expectedRate() != null))
             throw new ResponseStatusException(BAD_REQUEST, "invalid_request");
         if (request.kind() != Kind.PURCHASE && accounts.isCredit(account.id()))
