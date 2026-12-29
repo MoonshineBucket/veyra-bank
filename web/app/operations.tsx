@@ -63,6 +63,9 @@ const entries = {
 export function category(text: string) {
   if (/^(Покупка|Продажа) [A-Z]+ × /.test(text))
     return [ChartCandlestick, 'Инвестиции', '#71dac5'] as const
+  if (text.startsWith('СБП ·')) return [ArrowUpRight, 'Переводы', '#e17dbe'] as const
+  if (text.startsWith('Возврат ·')) return [ArrowDownLeft, 'Возврат', '#57d799'] as const
+  if (text.endsWith('общего счёта')) return [ArrowLeftRight, 'Семья', '#71dac5'] as const
   if (text.startsWith('Обмен ')) return [ArrowLeftRight, 'Обмен валют', '#ab93ff'] as const
   return entries[text as keyof typeof entries] ?? ([ShoppingBag, 'Другое', '#96a1bf'] as const)
 }

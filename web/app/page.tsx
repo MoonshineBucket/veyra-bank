@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Family, PurchaseTools, Credentials } from './controls'
 import { Admin } from './admin'
 import { Services, ServiceLinks } from './services'
 import type { ServiceScreen } from '@veyra/api-client'
@@ -10,6 +11,7 @@ import { Finance, FinanceLinks } from './finance'
 import { available, debt, type FinanceScreen, points, type PayCode } from '@veyra/api-client'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  UsersRound,
   Landmark,
   QrCode,
   CalendarDays,
@@ -71,6 +73,8 @@ type Panel =
   | 'profile'
   | 'auth'
   | 'accounts'
+  | 'credentials'
+  | 'family'
   | 'cards'
   | 'history'
   | 'receipt'
@@ -383,6 +387,10 @@ function Dashboard() {
                   <CalendarDays size={17} />
                   По расписанию
                 </button>
+                <button onClick={() => open('family')}>
+                  <UsersRound size={17} />
+                  Общий счёт{wallet.family.invites.length > 0 && ' •'}
+                </button>
               </div>
             )}
           </div>
@@ -493,6 +501,7 @@ function Dashboard() {
               panel,
             ) ||
             panel === 'rewards' ||
+            panel === 'family' ||
             panel === 'history' ||
             panel === 'analytics'
           }
@@ -502,6 +511,15 @@ function Dashboard() {
             panel === 'budgets' ||
             panel === 'partners' ||
             panel === 'earnings') && <Finance screen={panel} {...base} refresh={refresh} />}
+          {panel === 'family' && (
+            <Family
+              wallet={wallet}
+              hidden={hidden}
+              login={() => open('auth')}
+              refresh={() => refetch()}
+            />
+          )}
+          {panel === 'credentials' && <Credentials current={current} refresh={refresh} />}
           {panel === 'admin' && customer.admin && <Admin />}
           {(panel === 'bill' ||
             panel === 'market' ||
@@ -644,6 +662,7 @@ function Dashboard() {
               )}
               <p className="muted">Демооперация · {op.id}</p>
               <PdfButton accountId={current.account.id} id={op.id} />
+              <PurchaseTools op={op} current={current} wallet={wallet} refresh={() => refetch()} />
               <button className="secondary full" onClick={() => open('history')}>
                 К истории
               </button>
@@ -655,6 +674,7 @@ function Dashboard() {
               {...base}
               current={current}
               select={show}
+              credentials={() => open('credentials')}
               issue={() => open('issue')}
               refresh={() => refetch()}
             />
@@ -688,6 +708,9 @@ function Dashboard() {
                   Войти или зарегистрироваться
                 </button>
               )}
+              <button className="secondary full" onClick={() => open('family')}>
+                Общий счёт
+              </button>
               {customer.admin && (
                 <button className="secondary full" onClick={() => open('admin')}>
                   Панель оператора

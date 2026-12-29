@@ -100,6 +100,21 @@ export function Admin() {
             {customer.paymentsPaused ? 'Операции приостановлены' : 'Операции разрешены'} · {customer.id}
           </p>
           {control(customer.paymentsPaused ? 'RESUME' : 'PAUSE', 'Все счета клиента')}
+          {file.claims
+            .filter((c) => c.status === 'OPEN')
+            .map((c) => (
+              <div key={c.purchaseId} className="finance-box">
+                <h3>Спор · {c.description}</h3>
+                <b>{money(c.amount, false, c.currency)}</b>
+                <p className="muted">{c.reason}</p>
+                {control(
+                  'APPROVE',
+                  c.description + ' · ' + money(c.amount, false, c.currency),
+                  c.purchaseId,
+                )}
+                {control('DECLINE', c.description, c.purchaseId)}
+              </div>
+            ))}
           <h3>Чат поддержки</h3>
           <Messages messages={file.messages} staff />
           <form

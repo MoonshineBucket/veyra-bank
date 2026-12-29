@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { PhoneCall } from 'lucide-react'
-import { message, type PhoneRecipient } from '@veyra/api-client'
+import { demoBanks, type BankCode, message, type PhoneRecipient } from '@veyra/api-client'
 import { api } from './actions'
 
 export function Phone({
@@ -14,6 +14,7 @@ export function Phone({
   done: () => void
   pay: (recipient: PhoneRecipient) => void
 }) {
+  const [route, choose] = useState<BankCode>()
   const [number, edit] = useState(settings ? (current ?? '') : '')
   const [error, warn] = useState('')
   const [busy, wait] = useState(false)
@@ -25,7 +26,7 @@ export function Phone({
       if (settings) {
         await api.bindPhone(clear ? null : number)
         done()
-      } else pay(await api.resolvePhone(number))
+      } else pay(await api.resolvePhone(number, route))
     } catch (e) {
       warn(message(e))
     } finally {
@@ -41,11 +42,45 @@ export function Phone({
     >
       <PhoneCall className="title-icon" />
       <h2>{settings ? 'Номер для переводов' : 'По номеру телефона'}</h2>
-      <p className="muted">
-        {settings
-          ? 'Укажите вымышленный номер. Другие клиенты смогут найти ваше имя и логин по нему. Проверки по SMS нет.'
-          : 'Введите демономер, привязанный в профиле получателя. Обязательно сверьте имя и логин.'}
-      </p>
+      {!settings && (
+        <label>
+          Банк получателя
+          <select
+            disabled={busy}
+            value={route ?? ''}
+            onChange={(e) => {
+              choose((e.target.value || undefined) as BankCode | undefined)
+              warn('')
+            }}
+          >
+            <option value="">Veyra</option>
+            {Object.entries(demoBanks).map(([id, b]) => (
+              <option key={id} value={id}>
+                СБП · {b.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {route ? (
+        <>
+          <p className="muted">Симуляция СБП. В этом банке доступен один тестовый получатель.</p>
+          <button
+            className="secondary full"
+            type="button"
+            disabled={busy}
+            onClick={() => edit(demoBanks[route].phone)}
+          >
+            Подставить {demoBanks[route].phone}
+          </button>
+        </>
+      ) : (
+        <p className="muted">
+          {settings
+            ? 'Укажите вымышленный номер. Другие клиенты смогут найти ваше имя и логин по нему. Проверки по SMS нет.'
+            : 'Введите демономер, привязанный в профиле получателя. Обязательно сверьте имя и логин.'}
+        </p>
+      )}
       <label>
         Номер телефона
         <input

@@ -158,3 +158,118 @@ test('support history persists and the operator console is protected', async ({ 
   const result = await page.request.get('/api/v1/admin', { headers: { 'X-Veyra-Client': '1' } })
   expect(result.status()).toBe(403)
 })
+
+test('card PIN protects details and checkout, a refund reverses points and a dispute stays open', async ({
+  page,
+}) => {
+  test.setTimeout(110000)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/')
+  const pane = dialog(page)
+  await click(page, 'Карты')
+  await click(page, 'Реквизиты и PIN')
+  await click(page, 'Установить PIN')
+  await pane.getByLabel('Новый PIN').fill('6541')
+  await pane.getByLabel('Повторите PIN').fill('6541')
+  await click(page, 'Сохранить PIN')
+  await expect(pane).toContainText('PIN карты сохранён')
+  await pane.getByLabel('PIN карты', { exact: true }).fill('6541')
+  await click(page, 'Показать реквизиты')
+  await expect(pane).toContainText('Код безопасности')
+  await click(page, 'Скрыть реквизиты')
+  await expect(pane).not.toContainText('Код безопасности')
+  await click(page, 'Закрыть')
+  for (const refund of [true, false]) {
+    await click(page, 'Оплатить')
+    await page.getByLabel('Сумма, ₽').fill('500')
+    await click(page, 'Продолжить')
+    await pane.getByLabel('PIN карты', { exact: true }).fill('6541')
+    await confirm(page)
+    await expect(page.locator('h1')).toHaveText('79 919,50 ₽')
+    await page.locator('.recent .earned').first().click()
+    if (refund) {
+      await click(page, 'Вернуть покупку')
+      await click(page, 'Подтвердить возврат')
+      await expect(pane).toContainText('Деньги возвращены')
+      await expect(pane.getByRole('button', { name: 'Скачать чек PDF', exact: true })).toHaveCount(1)
+      const download = page.waitForEvent('download')
+      await click(page, 'Скачать чек возврата PDF')
+      expect((await download).suggestedFilename()).toMatch(/^Veyra-receipt-.*\.pdf$/)
+      await click(page, 'Закрыть')
+      await expect(page.locator('h1')).toHaveText('80 419,50 ₽')
+      await expect(page.locator('.shortcuts')).toContainText('0,00 баллов')
+    } else {
+      await click(page, 'Оспорить')
+      await pane.getByLabel('Причина спора').fill('Не узнаю эту покупку')
+      await click(page, 'Отправить спор')
+      await expect(pane).toContainText('Спор на рассмотрении')
+      await expect(pane.getByText('Вернуть покупку')).toHaveCount(0)
+    }
+  }
+})
+
+test('interbank demo resolves a bank-specific phone and confirms the destination', async ({ page }) => {
+  test.setTimeout(75000)
+  await register(page)
+  await click(page, 'Перевести')
+  await click(page, 'По номеру телефона')
+  await page.getByRole('combobox', { name: 'Банк получателя' }).selectOption('MAYAK')
+  await click(page, 'Подставить +70000000001')
+  await click(page, 'Найти получателя')
+  const pane = dialog(page)
+  await expect(pane).toContainText('Мария К.')
+  await page.getByLabel('Сумма, ₽').fill('150')
+  await click(page, 'Продолжить')
+  await expect(pane).toContainText('СБП · Маяк Демо')
+  await confirm(page)
+  await expect(page.locator('h1')).toHaveText('80 269,50 ₽')
+  await expect(page.locator('.recent')).toContainText('СБП · Маяк Демо')
+})
+
+test('family invitation, shared balance and monthly spending cap work across profiles', async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(150000)
+  const second = await browser.newPage()
+  const accept = async (p: Page) => {
+    await click(p, 'Продолжить')
+    await click(p, 'Подтвердить')
+    await expect(dialog(p).getByRole('status')).toHaveText('Готово')
+  }
+  try {
+    const username = await register(second)
+    await register(page)
+    await click(page, 'Общий счёт')
+    await click(page, 'Открыть общий счёт')
+    await dialog(page).getByLabel('Бюджет на месяц, ₽').fill('800')
+    await accept(page)
+    await click(page, 'Пополнить общий счёт')
+    await dialog(page).getByLabel('Сумма, ₽').fill('1500')
+    await accept(page)
+    await click(page, 'Пригласить')
+    await dialog(page).getByLabel('Логин участника').fill(username)
+    await accept(page)
+    await second.reload()
+    await second
+      .getByRole('button', { name: /^Общий счёт/ })
+      .first()
+      .click()
+    await expect(dialog(second)).not.toContainText('Баланс семьи')
+    await click(second, 'Принять приглашение')
+    await accept(second)
+    await expect(dialog(second)).toContainText('1 500,00 ₽')
+    await expect(dialog(second).getByText('Изменить бюджет')).toHaveCount(0)
+    await click(second, 'Оплатить с общего счёта')
+    await dialog(second).getByLabel('Сумма, ₽').fill('720')
+    await accept(second)
+    await expect(dialog(page)).toContainText('780,00 ₽')
+    await click(page, 'Оплатить с общего счёта')
+    await dialog(page).getByLabel('Сумма, ₽').fill('100')
+    await click(page, 'Продолжить')
+    await click(page, 'Подтвердить')
+    await expect(dialog(page).getByRole('alert')).toContainText('Превышен семейный бюджет')
+  } finally {
+    await second.close()
+  }
+})

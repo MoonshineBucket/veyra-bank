@@ -1,3 +1,4 @@
+import { Family, Credentials, ReceiptDetails } from './Controls'
 import { Services } from './Services'
 import { Phone } from './Phone'
 import type { PhoneRecipient } from '@veyra/api-client'
@@ -6,8 +7,6 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Animated,
-  PanResponder,
   AppState,
   KeyboardAvoidingView,
   Modal,
@@ -21,24 +20,22 @@ import {
   View,
 } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { LinearGradient } from 'expo-linear-gradient'
+import { Dashboard, Dock, type Tab } from './Dashboard'
+import type { Operation } from '@veyra/api-client'
 import * as SecureStore from 'expo-secure-store'
 import { listen } from './push'
 import { Personal, Analytics } from './Personal'
-import { Products, tones, type Section } from './Products'
+import { Products, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
 import { Finance, Settled } from './Finance'
 import { Appearance, useTheme } from './Appearance'
 import { LockGate, LockSettings, useSecurity } from './Lock'
 import { Calendar, QR, exportPDF } from './Payments'
 import {
+  recipientLabel,
   activeRate,
-  available,
   budgetWarning,
-  debt,
-  serviceLabels,
   type ServiceScreen,
-  financeLabels,
   type FinanceScreen,
   type Receipt,
   points,
@@ -47,8 +44,6 @@ import {
   localDate,
   scheduledDate,
   type Frequency,
-  adjacent,
-  swipeStep,
   ApiError,
   symbols,
   estimate,
@@ -72,10 +67,12 @@ const base =
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
 const key = 'veyra.session'
-const sections = { ...financeLabels, ...serviceLabels }
 type Screen =
   | ServiceScreen
   | FinanceScreen
+  | 'family'
+  | 'operation'
+  | 'credentials'
   | 'settled'
   | 'phone'
   | 'phoneSettings'
@@ -114,6 +111,13 @@ function WalletApp() {
   const { light, toggle } = useTheme()
   const s = appStyles(light)
   const [settled, showReceipt] = useState<{ result: Receipt; title: string; amount: string }>()
+  const [pin, enterPin] = useState('')
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') enterPin('')
+    })
+    return () => sub.remove()
+  }, [])
   const [recipient, identify] = useState<PhoneRecipient>()
   const [purchase, choose] = useState('')
   const [planMode, plan] = useState(false)
@@ -139,43 +143,17 @@ function WalletApp() {
   const [username, setUsername] = useState('')
   const [pending, confirm] = useState<{ order: Order; id: string }>()
   const generation = useRef(0)
-  const offset = useRef(new Animated.Value(0)).current
-  const cardWidth = useRef(320)
-  const count = wallet?.accounts.length || 1
-  const responder = React.useMemo(() => {
-    const reset = () =>
-      Animated.spring(offset, { toValue: 0, useNativeDriver: true, overshootClamping: true }).start()
-    // PanResponder zeroes dx on capture. Keep the initial touch so quick flicks count in full.
-    let origin: { x: number; y: number } | undefined
-    return PanResponder.create({
-      onStartShouldSetPanResponderCapture: ({ nativeEvent: e }) => {
-        origin = e.touches.length === 1 ? { x: e.pageX, y: e.pageY } : undefined
-        return false
-      },
-      onMoveShouldSetPanResponderCapture: (_, g) =>
-        !!origin &&
-        g.numberActiveTouches === 1 &&
-        Math.abs(g.dx) > 10 &&
-        Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
-      onPanResponderGrant: () => offset.stopAnimation(),
-      onPanResponderStart: (_, g) => {
-        if (g.numberActiveTouches > 1) origin = undefined
-      },
-      onPanResponderMove: ({ nativeEvent: e }) => {
-        if (origin) offset.setValue(Math.max(-85, Math.min(85, (e.pageX - origin.x) * 0.56)))
-      },
-      onPanResponderTerminate: reset,
-      onPanResponderRelease: ({ nativeEvent: e }) => {
-        const step = origin ? swipeStep(e.pageX - origin.x, e.pageY - origin.y, cardWidth.current) : 0
-        origin = undefined
-        if (step) {
-          select((i) => adjacent(i, step, count))
-          offset.setValue(step * 48)
-        }
-        reset()
-      },
-    })
-  }, [count, offset])
+  const [tab, setTab] = useState<Tab>('home')
+  const [operation, detail] = useState<Operation>()
+  const scroll = useRef<ScrollView>(null)
+  function pickTab(value: Tab) {
+    setTab(value)
+    scroll.current?.scrollTo({ y: 0, animated: false })
+  }
+  useEffect(() => {
+    pickTab('home')
+    detail(undefined)
+  }, [wallet?.customer.id])
   const account = wallet?.accounts[index]
   const currency = account?.account.currency ?? 'RUB'
   const [targetId, setTarget] = useState('')
@@ -197,6 +175,7 @@ function WalletApp() {
     if (next !== 'settled') showReceipt(undefined)
     setPage(next)
     identify(undefined)
+    enterPin('')
     choose('')
     plan(false)
     setWhen(localDate().replace('T', ' '))
@@ -317,7 +296,10 @@ function WalletApp() {
         order.category = purchase || undefined
         order.expectedRate = rate
       }
-      if (recipient) order.phone = recipient.phone
+      if (recipient) {
+        order.phone = recipient.phone
+        order.bank = recipient.bank
+      }
       if (planMode) scheduledDate(when)
       if (saving) {
         if (!templateName.trim()) throw new ApiError(400, 'invalid_request')
@@ -337,13 +319,16 @@ function WalletApp() {
       await bank.schedule(pending.order, scheduledDate(when), frequency, pending.id)
       Alert.alert('Перевод запланирован', when)
     } else {
-      const result = await bank.transfer(pending.order, pending.id).catch(async (e) => {
-        if (e instanceof ApiError && (e.code === 'cashback_changed' || e.code === 'budget_exceeded')) {
-          confirm(undefined)
-          await refresh()
-        }
-        throw e
-      })
+      enterPin('')
+      const result = await bank
+        .transfer(pending.order, pending.id, kind === 'PURCHASE' ? pin : undefined)
+        .catch(async (e) => {
+          if (e instanceof ApiError && (e.code === 'cashback_changed' || e.code === 'budget_exceeded')) {
+            confirm(undefined)
+            await refresh()
+          }
+          throw e
+        })
       showReceipt({
         result,
         title: titles[pending.order.kind],
@@ -417,6 +402,17 @@ function WalletApp() {
           pdf={(id) => exportPDF(base, token!, wallet.accounts[0].account.id, id)}
         />
       )
+    const controls = { wallet, current: account, hidden, bank, run: perform, busy, refresh }
+    if (screen === 'family') return <Family {...controls} login={() => open('login')} />
+    if (screen === 'credentials') return <Credentials {...controls} />
+    if (screen === 'operation')
+      return operation ? (
+        <ReceiptDetails
+          {...controls}
+          op={operation}
+          pdf={(id) => exportPDF(base, token!, account.account.id, id)}
+        />
+      ) : null
     if (screen === 'settled')
       return settled ? (
         <>
@@ -551,6 +547,7 @@ function WalletApp() {
         <Products
           busy={busy}
           wait={wait}
+          credentials={() => open('credentials')}
           section={screen}
           bank={bank}
           account={account}
@@ -586,7 +583,7 @@ function WalletApp() {
         ? other.account.name
         : screen === 'USER'
           ? recipient
-            ? recipient.displayName + ' · @' + username + ' · ' + recipient.phone
+            ? recipientLabel(recipient)
             : '@' + username
           : screen === 'PURCHASE'
             ? (wallet.cashback.offers.find((o) => o.id === purchase)?.merchant ?? 'Демо-магазин')
@@ -682,7 +679,22 @@ function WalletApp() {
               </>
             )}
             {pending ? (
-              <Text style={s.title}>{money(pending.order.amount, false, currency)}</Text>
+              <>
+                <Text style={s.title}>{money(pending.order.amount, false, currency)}</Text>
+                {screen === 'PURCHASE' && account.card.pinSet && (
+                  <TextInput
+                    secureTextEntry
+                    autoComplete="off"
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    value={pin}
+                    onChangeText={enterPin}
+                    placeholder="PIN карты"
+                    placeholderTextColor="#9691a8"
+                    style={s.input}
+                  />
+                )}
+              </>
             ) : (
               <>
                 {!recipient && screen === 'USER' && (
@@ -770,6 +782,7 @@ function WalletApp() {
                 disabled={busy}
                 label="Изменить"
                 onPress={() => {
+                  enterPin('')
                   confirm(undefined)
                   warn('')
                 }}
@@ -786,6 +799,8 @@ function WalletApp() {
       <SafeAreaView style={s.root}>
         <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
         <ScrollView
+          ref={scroll}
+          style={s.fill}
           contentContainerStyle={s.container}
           refreshControl={
             <RefreshControl refreshing={false} tintColor="#a98aff" onRefresh={() => refresh()} />
@@ -833,220 +848,25 @@ function WalletApp() {
               <Button label="Войти или создать профиль" onPress={() => open('login')} />
             </View>
           ) : (
-            <>
-              <Text numberOfLines={1} style={s.secondary}>
-                {wallet.customer.displayName} · Демо
-              </Text>
-              <View style={s.row}>
-                <Pressable
-                  hitSlop={10}
-                  accessibilityLabel="Предыдущая карта"
-                  accessibilityRole="button"
-                  onPress={() => select((i) => adjacent(i, -1, count))}
-                >
-                  <Text style={s.title}>‹</Text>
-                </Pressable>
-                <Text
-                  accessibilityLiveRegion="polite"
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  style={[s.bold, { flexShrink: 1 }]}
-                >
-                  {account.account.name} · {index + 1}/{count}
-                </Text>
-                <Pressable
-                  hitSlop={10}
-                  accessibilityLabel="Следующая карта"
-                  accessibilityRole="button"
-                  onPress={() => select((i) => adjacent(i, 1, count))}
-                >
-                  <Text style={s.title}>›</Text>
-                </Pressable>
-              </View>
-              <Animated.View
-                {...responder.panHandlers}
-                onLayout={(e) => {
-                  cardWidth.current = e.nativeEvent.layout.width
-                }}
-                style={{ transform: [{ translateX: offset }] }}
-              >
-                <LinearGradient
-                  colors={tones[account.card.design]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0.8 }}
-                  style={s.card}
-                >
-                  <View style={s.row}>
-                    <Text style={[s.bold, { color: 'white' }]}>
-                      Veyra · {currency}
-                      {account.card.creditLimit ? ' · доступно' : ''}
-                    </Text>
-                    <Pressable onPress={() => hide(!hidden)}>
-                      <Text style={[s.bold, { color: 'white' }]}>{hidden ? 'Показать' : 'Скрыть'}</Text>
-                    </Pressable>
-                  </View>
-                  <Text style={s.amount} adjustsFontSizeToFit numberOfLines={1}>
-                    {hidden ? '•••• ' + symbols[currency] : money(available(account), false, currency)}
-                  </Text>
-                  <View style={s.row}>
-                    <Text style={[s.bold, { color: 'white' }]}>
-                      •••• {hidden ? '••••' : account.card.lastFour}
-                    </Text>
-                    <Pressable accessibilityRole="button" onPress={() => open('cards')}>
-                      <Text style={[s.bold, { color: 'white' }]}>
-                        {account.card.bankHold
-                          ? 'Блокировка банка'
-                          : account.card.frozen
-                            ? 'Заморожена'
-                            : 'Управление'}{' '}
-                        ›
-                      </Text>
-                    </Pressable>
-                  </View>
-                </LinearGradient>
-              </Animated.View>
-              <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
-                {wallet.accounts.map((d, i) => (
-                  <Pressable
-                    key={d.account.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={'Выбрать ' + d.account.name}
-                    accessibilityState={{ selected: i === index }}
-                    onPress={() => select(i)}
-                    style={{ padding: 8 }}
-                  >
-                    <View style={[s.dot, i === index && s.primary]} />
-                  </Pressable>
-                ))}
-              </View>
-              {account.card.creditLimit ? (
-                <>
-                  <Text style={s.secondary}>
-                    Долг · {hidden ? '••••' : money(debt(account))}{' '}
-                    {account.card.overdue
-                      ? ' · Срок истёк'
-                      : account.card.graceUntil
-                        ? ' · До ' + new Date(account.card.graceUntil).toLocaleDateString('ru-RU')
-                        : ' · 55 дней без %'}
-                  </Text>
-                  <Button label="Долг и платежи" onPress={() => open('credit')} />
-                  <Button main label="Оплатить" onPress={() => open('PURCHASE')} />
-                </>
-              ) : (
-                <>
-                  <Button main label="Перевести" onPress={() => open('OWN')} />
-                  <View style={s.row}>
-                    <View style={s.fill}>
-                      <Button label="Пополнить" onPress={() => open('TOP_UP')} />
-                    </View>
-                    <View style={s.fill}>
-                      <Button label="Оплатить" onPress={() => open('PURCHASE')} />
-                    </View>
-                  </View>
-                </>
-              )}
-              <View style={[s.row, { flexWrap: 'wrap' }]}>
-                <Pressable accessibilityRole="button" onPress={() => open('EXCHANGE')}>
-                  <Text style={s.tab}>Обмен валют</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => open('savings')}>
-                  <Text style={s.tab}>Сбережения</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => open('rewards')}>
-                  <Text style={s.tab}>Кешбэк</Text>
-                </Pressable>
-              </View>
-              <View style={s.row}>
-                <View style={s.fill}>
-                  <Button label="Шаблоны" onPress={() => open('templates')} />
-                </View>
-                <View style={s.fill}>
-                  <Button label="Аналитика" onPress={() => open('analytics')} />
-                </View>
-              </View>
-              <View style={s.row}>
-                <View style={s.fill}>
-                  <Button label="Оплата по QR" onPress={() => open('qr')} />
-                </View>
-                <View style={s.fill}>
-                  <Button label="По расписанию" onPress={() => open('schedules')} />
-                </View>
-              </View>
-              <View style={[s.row, { flexWrap: 'wrap' }]}>
-                {(Object.keys(sections) as (FinanceScreen | ServiceScreen)[]).map((k) => (
-                  <Pressable
-                    key={k}
-                    accessibilityRole="button"
-                    onPress={() => open(k)}
-                    style={{ width: '48%' }}
-                  >
-                    <Text style={[s.tab, { textAlign: 'center', paddingVertical: 6 }]}>
-                      {sections[k]}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-              {(wallet.customer.paymentsPaused || account.card.bankHold) && (
-                <Text style={s.error}>
-                  {wallet.customer.paymentsPaused
-                    ? 'Банк приостановил операции.'
-                    : 'Банк заблокировал покупки по карте.'}{' '}
-                  Обратитесь в поддержку.
-                </Text>
-              )}
-              <Text style={s.heading}>Последние операции</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => exportPDF(base, token!, account.account.id)}
-              >
-                <Text style={s.link}>Скачать выписку PDF</Text>
-              </Pressable>
-              {!account.operations.length && (
-                <Text style={s.secondary}>По этому счёту пока нет операций</Text>
-              )}
-              {account.operations.map((op) => (
-                <Pressable
-                  key={op.id}
-                  style={s.operation}
-                  onPress={() =>
-                    Alert.alert(
-                      op.description,
-                      (hidden ? '••••' : money(op.amount, true, currency)) +
-                        ' · ' +
-                        new Date(op.bookedAt).toLocaleString('ru-RU') +
-                        '\nДемо · ' +
-                        op.id +
-                        (op.cashback != null && !hidden
-                          ? '\nКешбэк · ' + op.rate + '%  ' + points(op.cashback)
-                          : ''),
-                      [
-                        { text: 'Закрыть' },
-                        {
-                          text: 'Чек PDF',
-                          onPress: () => exportPDF(base, token!, account.account.id, op.id),
-                        },
-                      ],
-                    )
-                  }
-                >
-                  <View style={s.fill}>
-                    <Text style={s.bold}>{op.description}</Text>
-                    {op.cashback != null && (
-                      <Text style={[s.secondary, s.positive]}>
-                        {hidden ? '••••' : points(op.cashback)} · {op.rate}%
-                      </Text>
-                    )}
-                    <Text style={s.secondary}>{new Date(op.bookedAt).toLocaleDateString('ru-RU')}</Text>
-                  </View>
-                  <Text style={[s.bold, !op.amount.startsWith('-') && s.positive]}>
-                    {hidden ? '••••' : money(op.amount, true, currency)}
-                  </Text>
-                </Pressable>
-              ))}
-            </>
+            <Dashboard
+              tab={tab}
+              pick={pickTab}
+              wallet={wallet}
+              index={index}
+              select={select}
+              open={open}
+              hidden={hidden}
+              hide={hide}
+              receipt={(op) => {
+                detail(op)
+                open('operation')
+              }}
+              pdf={() => exportPDF(base, token!, account.account.id)}
+            />
           )}
           {!page && alert}
         </ScrollView>
+        {wallet && account && <Dock tab={tab} pick={pickTab} />}
         <Modal
           visible={!!page}
           animationType="slide"

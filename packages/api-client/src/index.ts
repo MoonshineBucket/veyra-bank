@@ -64,7 +64,7 @@ export type Schedule = {
   status: 'ACTIVE' | 'FAILED' | 'DONE'
   failure?: string
 }
-export type PhoneRecipient = { username: string; displayName: string; phone: string }
+export type PhoneRecipient = { bank?: BankCode; username: string; displayName: string; phone: string }
 export type PayCode = { username: string; amount?: string; recipient?: PhoneRecipient }
 export type Operation = {
   cashback: string | null
@@ -107,6 +107,7 @@ export type Details = {
     id: string
     accountId: string
     lastFour: string
+    pinSet: boolean
     bankHold: boolean
     frozen: boolean
     design: Design
@@ -136,6 +137,8 @@ export type Template = Omit<Order, 'kind'> & {
   title: string
 }
 export type Wallet = {
+  family: FamilyOverview
+  claims: Claim[]
   portfolio: Portfolio
   subscriptions: Subscription[]
   loan: Loan | null
@@ -161,6 +164,7 @@ export type Wallet = {
 export type Mode = 'demo' | 'register' | 'login'
 export type Kind = 'EXCHANGE' | 'OWN' | 'USER' | 'TOP_UP' | 'PURCHASE'
 export type Order = {
+  bank?: BankCode
   phone?: string
   category?: string
   expectedRate?: number
@@ -179,6 +183,18 @@ export const titles: Record<Kind, string> = {
 }
 
 const errors: Record<string, string> = {
+  pin_required: 'Введите PIN карты',
+  pin_invalid: 'Неверный PIN карты',
+  pin_locked: 'После трёх ошибок PIN заблокирован на пять минут',
+  pin_format: 'Укажите четыре цифры. Повтор PIN должен совпадать.',
+  case_exists: 'По покупке уже оформлен возврат или открыт спор',
+  case_closed: 'Спор уже закрыт или недоступен',
+  reason_required: 'Опишите причину спора',
+  family_full: 'В группе может быть до шести участников с учётом приглашений',
+  already_invited: 'Клиент уже приглашён или состоит в группе',
+  already_joined: 'Можно состоять только в одной семье',
+  family_access: 'Нет доступа к действию. Проверьте состав участников.',
+  family_limit: 'Превышен семейный бюджет месяца',
   invalid_phone: 'Проверьте номер. Для других стран укажите + и код страны.',
   invalid_bill: 'Укажите от 5 до 20 цифр лицевого счёта или телефона',
   bill_changed: 'Подписка уже изменилась. Обновите список.',
@@ -278,6 +294,13 @@ export function client(base: string, token?: string) {
         'POST',
         mode === 'demo' ? {} : { username: username.trim(), password },
       ),
+    cardDetails: (id: string, pin?: string) =>
+      send<CardData>('/accounts/' + id + '/details', 'POST', { pin: pin || undefined }),
+    setPin: (id: string, pin: string, previous?: string) =>
+      send<void>('/accounts/' + id + '/pin', 'PUT', { pin, previous: previous || undefined }),
+    purchaseCase: (id: string, action: 'REFUND' | 'DISPUTE', reason?: string) =>
+      send<void>('/purchases/' + id, 'POST', { action, reason }),
+    family: (data: FamilyOrder, key: string) => send<void>('/family', 'POST', data, key),
     history: () => send<ChatMessage[]>('/support'),
     ask: (text: string) => send<ChatMessage[]>('/support', 'POST', { text: text.trim() }),
     clients: () => send<StaffClient[]>('/admin'),
@@ -288,10 +311,13 @@ export function client(base: string, token?: string) {
       number === null
         ? send<void>('/phone', 'DELETE')
         : send<void>('/phone', 'PUT', { phone: requirePhone(number) }),
-    resolvePhone: async (number: string): Promise<PhoneRecipient> => {
+    resolvePhone: async (number: string, bank?: BankCode): Promise<PhoneRecipient> => {
       const phone = requirePhone(number)
-      const recipient = await send<Omit<PhoneRecipient, 'phone'>>('/phone/resolve', 'POST', { phone })
-      return { ...recipient, phone }
+      const recipient = await send<Omit<PhoneRecipient, 'phone'>>('/phone/resolve', 'POST', {
+        phone,
+        bank,
+      })
+      return { ...recipient, phone, bank }
     },
     quote: (amount: string, months: number) =>
       send<Loan>('/products/quote', 'POST', { amount: positive(amount), months }),
@@ -322,7 +348,8 @@ export function client(base: string, token?: string) {
     wallet: () => send<Wallet>('/wallet'),
     freeze: (accountId: string, frozen: boolean) =>
       send<void>('/accounts/' + accountId + '/card', 'PUT', { frozen }),
-    transfer: (order: Order, key: string) => send<Receipt>('/transfers', 'POST', order, key),
+    transfer: (order: Order, key: string, pin?: string) =>
+      send<Receipt>('/transfers', 'POST', { ...order, pin: pin || undefined }, key),
   }
 }
 
@@ -801,6 +828,8 @@ export function profitBars(portfolio: Portfolio) {
 export const senders = { CUSTOMER: 'Вы', BOT: 'Бот Veyra', OPERATOR: 'Оператор' }
 export type ChatMessage = { id: number; sender: keyof typeof senders; body: string; createdAt: string }
 export const staffLabels = {
+  APPROVE: 'Одобрить возврат',
+  DECLINE: 'Отклонить спор',
   PAUSE: 'Приостановить операции',
   RESUME: 'Разрешить операции',
   HOLD: 'Заблокировать покупки',
@@ -817,8 +846,104 @@ export type StaffClient = {
   waiting: boolean
 }
 export type StaffFile = {
+  claims: Claim[]
   client: StaffClient
   accounts: (Pick<Details, 'account' | 'balance' | 'operations'> & { bankHold: boolean })[]
   messages: ChatMessage[]
   audit: { username: string; action: StaffAction; target: string; createdAt: string }[]
+}
+
+export const demoBanks = {
+  MAYAK: { name: 'Маяк Демо', phone: '+70000000001' },
+  SEVER: { name: 'Север Демо', phone: '+70000000002' },
+} as const
+export type BankCode = keyof typeof demoBanks
+export const recipientLabel = (r: PhoneRecipient) =>
+  r.displayName +
+  ' · ' +
+  (r.bank ? 'СБП · ' + demoBanks[r.bank].name : '@' + r.username) +
+  ' · ' +
+  r.phone
+export type CardData = { number: string; expiry: string; code: string }
+export function checkPin(pin: string, repeat: string) {
+  if (!/^[0-9]{4}$/.test(pin) || pin !== repeat) throw new ApiError(400, 'pin_format')
+}
+export const claimLabels = {
+  OPEN: 'Спор на рассмотрении',
+  REFUNDED: 'Деньги возвращены',
+  DECLINED: 'Спор отклонён',
+}
+export type Claim = {
+  purchaseId: string
+  description: string
+  amount: string
+  currency: Currency
+  reason: string | null
+  status: keyof typeof claimLabels
+  refundId: string | null
+}
+export const householdCategories = ['Продукты', 'Транспорт', 'Дом', 'Досуг', 'Здоровье']
+export const familyLabels = {
+  CREATE: 'Открыть общий счёт',
+  INVITE: 'Пригласить',
+  ACCEPT: 'Принять приглашение',
+  DECLINE: 'Отклонить приглашение',
+  LEAVE: 'Выйти из семьи',
+  REMOVE: 'Удалить участника',
+  LIMIT: 'Изменить бюджет',
+  FUND: 'Пополнить общий счёт',
+  WITHDRAW: 'Вывести на основной счёт',
+  SPEND: 'Оплатить с общего счёта',
+}
+export type FamilyAction = keyof typeof familyLabels
+export type FamilyOrder = {
+  action: FamilyAction
+  id?: string
+  username?: string
+  amount?: string
+  category?: string
+}
+export type FamilyOverview = {
+  invites: { id: string; username: string }[]
+  account: {
+    id: string
+    owner: boolean
+    balance: string
+    budget: string
+    spent: string
+    members: { username: string; accepted: boolean; owner: boolean }[]
+    history: {
+      kind: 'FUND' | 'SPEND' | 'WITHDRAW'
+      username: string
+      category: string
+      bookedAt: string
+      amount: string
+    }[]
+  } | null
+}
+export const familyHint =
+  'Все участники видят историю общего счёта, могут пополнять его и оплачивать покупки в пределах месячного бюджета. Только владелец меняет бюджет и выводит остаток. При выходе взносы остаются на счёте.'
+export function familyAmount(action: FamilyAction) {
+  if (action === 'CREATE' || action === 'LIMIT') return 'Бюджет на месяц, ₽'
+  if (['FUND', 'SPEND', 'WITHDRAW'].includes(action)) return 'Сумма, ₽'
+}
+export function familyCommand(order: FamilyOrder, value: string, username: string, category: string) {
+  const data = { ...order }
+  if (familyAmount(data.action)) data.amount = positive(value)
+  if (data.action === 'SPEND') data.category = category
+  if (data.action === 'INVITE') {
+    data.username = username.trim().replace(/^@/, '')
+    if (!/^[a-z][a-z0-9_]{2,23}$/i.test(data.username)) throw new ApiError(400, 'recipient_not_found')
+  }
+  return data
+}
+export function familyDescription(o: FamilyOrder) {
+  return [
+    familyLabels[o.action],
+    o.username ? '@' + o.username : '',
+    o.category,
+    o.amount ? money(o.amount) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }

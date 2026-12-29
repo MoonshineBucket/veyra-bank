@@ -30,6 +30,7 @@ export const tones: Record<Design, [string, string, string]> = {
 }
 
 export function Products({
+  credentials,
   section,
   bank,
   account,
@@ -39,6 +40,7 @@ export function Products({
   busy,
   wait,
 }: {
+  credentials: () => void
   section: Section
   busy: boolean
   wait: (active: boolean) => void
@@ -117,6 +119,7 @@ export function Products({
         <Text style={s.sub}>
           {account.account.name} · {designs[account.card.design]}
         </Text>
+        {button('Реквизиты и PIN', credentials)}
         {button(account.card.frozen ? 'Разморозить карту' : 'Заморозить карту', () =>
           run(() => bank.freeze(account.account.id, !account.card.frozen)),
         )}

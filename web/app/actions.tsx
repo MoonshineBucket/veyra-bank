@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { PdfButton } from './pdf'
 import {
+  recipientLabel,
   activeRate,
   available,
   budgetWarning,
@@ -121,6 +122,7 @@ export function ActionForm({
   const payment = kind === 'PURCHASE'
   const budget = payment ? budgetWarning(program, purchase, value, currency, rates) : undefined
   const topup = kind === 'TOP_UP'
+  const [pin, enter] = useState('')
   const recipient = payCode?.recipient
   const destination = topup
     ? current.account.name
@@ -128,7 +130,7 @@ export function ActionForm({
       ? (merchant?.merchant ?? 'Демо-магазин')
       : kind === 'USER'
         ? recipient
-          ? recipient.displayName + ' · @' + recipient.username + ' · ' + recipient.phone
+          ? recipientLabel(recipient)
           : '@' + payee.trim()
         : other.account.name
   async function submit(e: React.FormEvent) {
@@ -140,7 +142,10 @@ export function ActionForm({
         if (fx) estimate(value, currency, other.account.currency, rates)
         const requested = kind === 'OWN' || kind === 'EXCHANGE' ? (fx ? 'EXCHANGE' : 'OWN') : kind
         const data = prepare(requested, current, other, value, payee, saving || planMode)
-        if (recipient) data.phone = recipient.phone
+        if (recipient) {
+          data.phone = recipient.phone
+          data.bank = recipient.bank
+        }
         if (payment) {
           data.category = purchase || undefined
           data.expectedRate = rate
@@ -158,7 +163,10 @@ export function ActionForm({
       }
       setBusy(true)
       if (planMode) await api.schedule(order.data, scheduledDate(when), frequency, order.key)
-      else receipt(await api.transfer(order.data, order.key))
+      else {
+        enter('')
+        receipt(await api.transfer(order.data, order.key, payment ? pin : undefined))
+      }
       finish(true)
       onDone()
     } catch (e) {
@@ -436,6 +444,22 @@ export function ActionForm({
           )}
         </>
       )}
+      {payment && order && current.card.pinSet && (
+        <label>
+          PIN карты
+          <input
+            type="password"
+            autoComplete="off"
+            inputMode="numeric"
+            minLength={4}
+            maxLength={4}
+            required
+            pattern="[0-9]{4}"
+            value={pin}
+            onChange={(e) => enter(e.target.value)}
+          />
+        </label>
+      )}
       {budget && (
         <p className="budget-note" data-over={budget.exceeds} aria-live="polite">
           {budget.exceeds ? 'Бюджет превышен' : 'Остаток бюджета'} · {budget.title} ·{' '}
@@ -483,6 +507,7 @@ export function ActionForm({
           type="button"
           disabled={busy}
           onClick={() => {
+            enter('')
             setOrder(undefined)
             setError('')
           }}

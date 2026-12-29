@@ -93,11 +93,13 @@ export function ManageCard({
   hidden,
   select,
   issue,
+  credentials,
   refresh,
 }: Base & {
   current: Details
   select: (i: number) => void
   issue: () => void
+  credentials: () => void
   refresh: () => Promise<unknown>
 }) {
   const { card, account } = current
@@ -137,8 +139,11 @@ export function ManageCard({
       </select>
       <div className="field">
         {designs[card.design]}
-        <b>{card.frozen ? 'Заморожена' : 'Активна'}</b>
+        <b>{card.bankHold ? 'Блокировка банка' : card.frozen ? 'Заморожена' : 'Активна'}</b>
       </div>
+      <button disabled={busy} className="secondary full" onClick={credentials}>
+        Реквизиты и PIN
+      </button>
       <button disabled={busy} className="secondary full" onClick={() => change(true)}>
         <Snowflake size={18} />
         {card.frozen ? 'Разморозить карту' : 'Заморозить карту'}

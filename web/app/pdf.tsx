@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { FileDown } from 'lucide-react'
 import { pdfPath } from '@veyra/api-client'
 
-export function PdfButton({ accountId, id }: { accountId: string; id?: string }) {
+export function PdfButton({ accountId, id, label }: { accountId: string; id?: string; label?: string }) {
   const [busy, wait] = useState(false)
   const [error, warn] = useState(false)
   async function save() {
@@ -30,7 +30,7 @@ export function PdfButton({ accountId, id }: { accountId: string; id?: string })
     <>
       <button type="button" className="all pdf" disabled={busy} onClick={save}>
         <FileDown size={17} />
-        {busy ? 'Подготовка PDF…' : id ? 'Скачать чек PDF' : 'Скачать выписку PDF'}
+        {busy ? 'Подготовка PDF…' : (label ?? (id ? 'Скачать чек PDF' : 'Скачать выписку PDF'))}
       </button>
       {error && <p role="alert">Не удалось скачать документ. Обновите страницу и повторите попытку.</p>}
     </>

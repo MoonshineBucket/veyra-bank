@@ -12,6 +12,8 @@ import {
 } from 'react-native'
 import { Contact, ContactField, requestPermissionsAsync, getPermissionsAsync } from 'expo-contacts'
 import {
+  demoBanks,
+  type BankCode,
   client,
   contactRows,
   searchContacts,
@@ -183,15 +185,46 @@ export function Phone({
   pay: (r: PhoneRecipient) => void
 }) {
   const s = appStyles(useTheme().light)
+  const [route, choose] = useState<BankCode>()
   const [number, edit] = useState(settings ? (current ?? '') : '')
   return (
     <>
       <Text style={s.title}>{settings ? 'Номер для переводов' : 'По номеру телефона'}</Text>
       <Text style={s.secondary}>
-        {settings
-          ? 'Используйте вымышленный номер. Другие клиенты смогут найти ваше имя и логин по нему. Проверки по SMS нет.'
-          : 'Используйте демономер, привязанный в профиле получателя. Обязательно сверьте имя и логин.'}
+        {route
+          ? 'Симуляция СБП. В этом банке доступен один тестовый получатель.'
+          : settings
+            ? 'Используйте вымышленный номер. Другие клиенты смогут найти ваше имя и логин по нему. Проверки по SMS нет.'
+            : 'Используйте демономер, привязанный в профиле получателя. Обязательно сверьте имя и логин.'}
       </Text>
+      {!settings && (
+        <>
+          <Text style={s.bold}>Банк получателя</Text>
+          <View style={s.row}>
+            {([undefined, 'MAYAK', 'SEVER'] as const).map((k) => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: k === route }}
+                key={k ?? 'local'}
+                disabled={busy}
+                onPress={() => choose(k)}
+                style={[s.button, s.fill, k === route && s.primary]}
+              >
+                <Text style={[s.bold, { textAlign: 'center' }, k === route && { color: 'white' }]}>
+                  {k ? 'СБП · ' + demoBanks[k].name : 'Veyra'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {route && (
+            <Button
+              disabled={busy}
+              label={'Подставить ' + demoBanks[route].phone}
+              onPress={() => edit(demoBanks[route].phone)}
+            />
+          )}
+        </>
+      )}
       <TextInput
         style={s.input}
         keyboardType="phone-pad"
@@ -213,7 +246,7 @@ export function Phone({
             if (settings) {
               await bank.bindPhone(number)
               done()
-            } else pay(await bank.resolvePhone(number))
+            } else pay(await bank.resolvePhone(number, route))
           })
         }
       />

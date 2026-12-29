@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const backend = process.env.VEYRA_API_URL || 'http://127.0.0.1:8090'
 const cookie = 'veyra-session'
 const paths =
-  /^(GET (support|admin(?:\/[\da-f-]{36})?|wallet|accounts\/[\da-f-]{36}\/(statement|receipts\/[\da-f-]{36}))|DELETE schedules\/[\da-f-]{36}|POST (support|phone\/resolve|admin\/[\da-f-]{36}|schedules|auth\/(login|register|demo|logout)|transfers|products(?:\/quote)?|live-ticket)|PUT (cashback(?:\/partner)?|budgets|profile|notifications\/read|accounts\/[\da-f-]{36}\/(card|limit))|(PUT|DELETE) (phone|templates\/[\da-f-]{36}|notifications\/device))$/
+  /^(GET (support|admin(?:\/[\da-f-]{36})?|wallet|accounts\/[\da-f-]{36}\/(statement|receipts\/[\da-f-]{36}))|DELETE schedules\/[\da-f-]{36}|POST (family|purchases\/[\da-f-]{36}|accounts\/[\da-f-]{36}\/details|support|phone\/resolve|admin\/[\da-f-]{36}|schedules|auth\/(login|register|demo|logout)|transfers|products(?:\/quote)?|live-ticket)|PUT (cashback(?:\/partner)?|budgets|profile|notifications\/read|accounts\/[\da-f-]{36}\/(card|limit|pin))|(PUT|DELETE) (phone|templates\/[\da-f-]{36}|notifications\/device))$/
 
 async function proxy(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join('/')
