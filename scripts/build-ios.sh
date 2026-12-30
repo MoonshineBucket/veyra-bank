@@ -10,7 +10,7 @@ trap 'rm -rf -- "$stage"' EXIT
 
 xcodebuild -workspace mobile/ios/Veyra.xcworkspace -scheme Veyra -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath "$stage/derived" \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  EXPO_PUBLIC_PERSONAL_IOS=1 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   -quiet build >"$stage/build.log" 2>&1 || {
     grep -Ei 'error:|failed|not found' "$stage/build.log" | tail -50 || true
     tail -50 "$stage/build.log"
@@ -30,7 +30,7 @@ test -s "$app/main.jsbundle"
 test -s "$app/Assets.car"
 test ! -e "$app/embedded.mobileprovision"
 test ! -e "$app/_CodeSignature"
-xcrun lipo -verify_arch arm64 "$app/Veyra"
+xcrun lipo "$app/Veyra" -verify_arch arm64
 file "$app/Veyra"
 COPYFILE_DISABLE=1 /usr/bin/zip -qry Veyra.ipa Payload
 unzip -tq Veyra.ipa
