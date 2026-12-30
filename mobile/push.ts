@@ -3,7 +3,9 @@ import { Platform } from 'react-native'
 
 const projectId = Constants.easConfig?.projectId || process.env.EXPO_PUBLIC_EAS_PROJECT_ID
 export const pushAvailable =
-  !!projectId && Constants.executionEnvironment !== ExecutionEnvironment.StoreClient
+  process.env.EXPO_PUBLIC_PERSONAL_IOS !== '1' &&
+  !!projectId &&
+  Constants.executionEnvironment !== ExecutionEnvironment.StoreClient
 
 export async function register() {
   if (!projectId || !pushAvailable) throw new Error('Для push требуется сборка с настройками EAS.')

@@ -1,0 +1,65 @@
+name: Veyra for iPhone
+
+on:
+  push:
+    branches: [feature/ios-personal]
+    paths:
+      [
+        'mobile/**',
+        'packages/api-client/**',
+        'pnpm-lock.yaml',
+        'scripts/*ios*',
+        '.github/workflows/ios-personal.yml',
+      ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-personal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_PUBLIC_PERSONAL_IOS: '1'
+      COCOAPODS_DISABLE_STATS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check client and server selection
+        run: |
+          xcodebuild -version
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile
+          pnpm --filter @veyra/mobile typecheck
+          node --test scripts/test-ios.mjs
+      - name: Generate the personal iPhone project
+        working-directory: mobile
+        run: |
+          template=expo-template-bare-minimum-56.0.38.tgz
+          (cd "$RUNNER_TEMP" && npm pack --ignore-scripts --silent expo-template-bare-minimum@56.0.38 &&
+            echo "51716d0835cb0b3f9787fc72cb68758fa98bf3e09e0bdc05386eb89b74870cb0  $template" | shasum -a 256 -c -)
+          pnpm exec expo prebuild --no-install --platform ios --template "$RUNNER_TEMP/$template"
+          if grep -q 'aps-environment' ios/Veyra/Veyra.entitlements; then exit 1; fi
+          cd ios
+          pod install
+      - name: Build and verify an unsigned arm64 IPA for local signing
+        run: bash scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyra-iphone-${{ github.sha }}
+          path: |
+            dist/Veyra.ipa
+            dist/Veyra.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

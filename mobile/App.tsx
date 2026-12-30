@@ -25,6 +25,7 @@ import { Dashboard, Dock, type Tab } from './Dashboard'
 import type { Operation } from '@veyra/api-client'
 import * as SecureStore from 'expo-secure-store'
 import { listen } from './push'
+import { PersonalServer } from './PersonalServer'
 import { Personal, Analytics } from './Personal'
 import { Products, type Section } from './Products'
 import { randomUUID } from 'expo-crypto'
@@ -64,10 +65,10 @@ import {
   type Wallet,
 } from '@veyra/api-client'
 
-const base =
+const defaultBase =
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090') + '/api/v1'
-const key = 'veyra.session'
+type Connection = { base: string; sessionKey: string; changeServer?: () => void }
 type Screen =
   | ServiceScreen
   | FinanceScreen
@@ -92,23 +93,41 @@ type Screen =
   | Kind
 
 export default function App() {
+  return (
+    <Appearance>
+      {Platform.OS === 'ios' && process.env.EXPO_PUBLIC_PERSONAL_IOS === '1' ? (
+        <PersonalServer>
+          {(host, changeServer) => (
+            <Session
+              base={`https://${host}/mobile/api/v1`}
+              sessionKey={`veyra.session.${host}`}
+              changeServer={changeServer}
+            />
+          )}
+        </PersonalServer>
+      ) : (
+        <Session base={defaultBase} sessionKey="veyra.session" />
+      )}
+    </Appearance>
+  )
+}
+
+function Session(connection: Connection) {
   async function signOut() {
-    const token = await SecureStore.getItemAsync(key)
-    await SecureStore.deleteItemAsync(key)
+    const token = await SecureStore.getItemAsync(connection.sessionKey)
+    await SecureStore.deleteItemAsync(connection.sessionKey)
     if (token)
-      void client(base, token)
+      void client(connection.base, token)
         .logout()
         .catch(() => {})
   }
   return (
-    <Appearance>
-      <LockGate signOut={signOut}>
-        <WalletApp />
-      </LockGate>
-    </Appearance>
+    <LockGate signOut={signOut}>
+      <WalletApp {...connection} />
+    </LockGate>
   )
 }
-function WalletApp() {
+function WalletApp({ base, sessionKey: key, changeServer }: Connection) {
   const security = useSecurity()
   const { light, toggle } = useTheme()
   const s = appStyles(light)
@@ -880,6 +899,19 @@ function WalletApp() {
                 onPress={() => perform(() => authenticate('demo'))}
               />
               <Button label="Войти или создать профиль" onPress={() => open('login')} />
+              {changeServer && (
+                <Button
+                  disabled={busy}
+                  label="Сменить сервер"
+                  onPress={() =>
+                    perform(async () => {
+                      await SecureStore.deleteItemAsync(key)
+                      await security.configure()
+                      changeServer()
+                    })
+                  }
+                />
+              )}
             </View>
           ) : (
             <Dashboard
