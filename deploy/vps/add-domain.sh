@@ -32,13 +32,40 @@ systemctl is-active --quiet nginx || fail 'Check Nginx.'
 systemctl is-active --quiet veyra-renew.timer || fail 'Check the original renewal timer.'
 nginx -t
 python3 - "$ip" "${names[@]}" <<'PY'
-import ipaddress, socket, sys
+import ipaddress, json, socket, sys
+from urllib.request import Request, urlopen
+
+def public_addresses(name):
+    # Ubuntu can resolve its own hostname to 127.0.1.1 via /etc/hosts or
+    # systemd-resolved. Check the actual A and AAAA records before issuing.
+    for resolver in ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query"):
+        addresses = set()
+        try:
+            for kind in ("A", "AAAA"):
+                url = f"{resolver}?name={name}.&type={kind}"
+                request = Request(url, headers={"Accept": "application/dns-json"})
+                with urlopen(request, timeout=8) as response:
+                    result = json.load(response)
+                if result.get("Status") != 0 or result.get("TC"):
+                    raise ValueError(f"{kind} lookup failed for {name}")
+                for record in result.get("Answer", []):
+                    if record["type"] in (1, 28):
+                        addresses.add(str(ipaddress.ip_address(record["data"])))
+            return addresses
+        except (OSError, ValueError, KeyError) as error:
+            print(f"DNS check via {resolver} failed: {error}", file=sys.stderr)
+    sys.exit(f"Cannot verify public DNS for {name}. Retry later.")
+
 expected = str(ipaddress.IPv4Address(sys.argv[1]))
 for name in sys.argv[2:]:
     try:
         found = {item[4][0] for item in socket.getaddrinfo(name, 80, type=socket.SOCK_STREAM)}
     except OSError as error:
         sys.exit(f"DNS is not ready for {name}: {error}. Retry later.")
+    loopback = {addr for addr in found if ipaddress.ip_address(addr).is_loopback}
+    if loopback and not (found - loopback - {expected}):
+        print(f"Local hostname mapping for {name}: {sorted(loopback)}. Verifying public DNS.")
+        found = public_addresses(name)
     if found != {expected}:
         sys.exit(f"DNS for {name} must point only to {expected}. Found: {sorted(found)}. Check A and AAAA.")
     print(f"DNS OK: {name} -> {expected}")
