@@ -12,6 +12,12 @@ on:
         '.github/workflows/ios-personal.yml',
       ]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Standard macOS build host for the iPhone target
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -22,7 +28,7 @@ concurrency:
 
 jobs:
   iphone:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 40
     env:
       EXPO_NO_TELEMETRY: '1'
