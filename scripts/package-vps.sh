@@ -16,6 +16,22 @@ cp -a "$web/.next/standalone" "$stage/app/site"
 cp -a "$web/public" "$stage/app/site/web/"
 cp -a "$web/.next/static" "$stage/app/site/web/.next/"
 mkdir -p "$stage/app/site/web/.next/cache"
+# This app uses the Spring API and has no Server Actions. Never distribute
+# the build-time key. Revisit this step if a build starts using actions.
+node - "$stage/app/site/web/.next/server" <<'JS'
+const fs = require('node:fs');
+const base = process.argv[2] + '/server-reference-manifest';
+const { node, edge, encryptionKey } = JSON.parse(fs.readFileSync(base + '.json', 'utf8'));
+if (!encryptionKey || Object.keys(node).length || Object.keys(edge).length) {
+  throw new Error('Review Next.js Server Actions before packaging this release');
+}
+for (const suffix of ['.json', '.js']) {
+  const file = base + suffix;
+  const contents = fs.readFileSync(file, 'utf8');
+  if (!contents.includes(encryptionKey)) throw new Error('Unexpected Next.js manifest format');
+  fs.writeFileSync(file, contents.replaceAll(encryptionKey, ''));
+}
+JS
 if [[ -n $(find "$stage/app" \( -name '.env*' -o -name '*.pem' -o -name '*.jwk' \) -print -quit) ]]; then
   echo 'Unexpected credentials in the app directory' >&2
   exit 1

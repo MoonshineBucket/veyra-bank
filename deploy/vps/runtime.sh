@@ -10,5 +10,9 @@ install -m 700 activate.sh backup.sh https.sh /opt/veyra/
 if [[ ! -f /opt/veyra/.env ]]; then
   (umask 077; printf 'DB_ADMIN_PASSWORD=%s\nDB_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >/opt/veyra/.env)
 fi
+if ! grep -q '^NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=' /opt/veyra/.env; then
+  key=$(openssl rand -base64 32)
+  printf 'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=%s\n' "$key" >>/opt/veyra/.env
+fi
 (cd /opt/veyra && docker compose config -q && docker compose pull)
 { cut -d' ' -f1 app.tar.gz.sha256; cat app.tar.gz; } | /opt/veyra/activate.sh

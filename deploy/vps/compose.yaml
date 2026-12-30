@@ -70,6 +70,7 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${NEXT_SERVER_ACTIONS_ENCRYPTION_KEY:?missing NEXT_SERVER_ACTIONS_ENCRYPTION_KEY}
       VEYRA_API_URL: http://api:8090
     command: ["node", "server.js"]
     volumes:

@@ -19,6 +19,12 @@ finish() {
 }
 trap finish EXIT
 sudo bash runtime.sh
+sudo docker compose --project-directory /opt/veyra exec -T web node -e '
+  const key = process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY;
+  if (!key || Buffer.from(key, "base64").length !== 32) throw new Error("Missing runtime key");
+  if (require("./.next/server/server-reference-manifest.json").encryptionKey)
+    throw new Error("Next.js build key in VPS package");
+'
 mkdir -p cert conf
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout cert/privkey.pem -out cert/fullchain.pem 2>/dev/null
