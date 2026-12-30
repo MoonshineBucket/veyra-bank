@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew Veyra TLS certificate
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/veyra/certificate.env
+ExecStart=/opt/veyra/acme/bin/certbot renew --non-interactive --quiet --cert-name ${VEYRA_CERT_NAME} --deploy-hook "/usr/sbin/nginx -t && /usr/bin/systemctl reload nginx"

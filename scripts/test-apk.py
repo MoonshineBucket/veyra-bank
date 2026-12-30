@@ -1,4 +1,5 @@
-"""Install the packaged release on a CI emulator and open a demo wallet via USB forwarding."""
+"""Install the packaged release on a CI emulator and open a demo wallet over USB or HTTPS."""
+import os
 import re
 import subprocess
 import time
@@ -41,7 +42,8 @@ def find(label):
 
 
 print(adb("install", "dist/veyra-demo.apk"))
-adb("reverse", "tcp:8090", "tcp:8090")
+if not os.environ.get("VEYRA_SERVER"):
+    adb("reverse", "tcp:8090", "tcp:8090")
 adb("shell", "wm", "dismiss-keyguard")
 adb("logcat", "-c")
 try:

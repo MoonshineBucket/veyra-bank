@@ -19,7 +19,7 @@ if [[ ! -e /opt/veyra/.env ]]; then
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends docker.io docker-compose-v2 nginx certbot ufw fail2ban python3-systemd ca-certificates curl openssl python3
+apt-get install -y --no-install-recommends docker.io docker-compose-v2 nginx ufw fail2ban python3-systemd ca-certificates curl openssl python3-venv sudo iproute2
 systemctl enable --now docker nginx
 docker compose version
 ufw allow "$port/tcp"
@@ -50,12 +50,12 @@ if ! swapon --noheadings --show | grep -q . && [[ ! -e /veyra.swap && $(df --out
   fi
 fi
 bash runtime.sh
-install -m 644 veyra-backup.{timer,service} /etc/systemd/system/
+install -m 644 veyra-{backup,renew}.{timer,service} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now veyra-backup.timer
 /opt/veyra/backup.sh
 if [[ -n ${1:-} ]]; then
   /opt/veyra/https.sh "$1"
 else
-  echo 'Local install complete. Run /opt/veyra/https.sh with the public DNS name when ready.'
+  echo 'Local install complete. Run /opt/veyra/https.sh with your public IPv4 address or host name when ready.'
 fi

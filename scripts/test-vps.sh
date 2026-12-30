@@ -20,13 +20,13 @@ finish() {
 trap finish EXIT
 sudo bash runtime.sh
 mkdir -p cert conf
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
-  -addext 'subjectAltName=DNS:localhost' -keyout cert/privkey.pem -out cert/fullchain.pem 2>/dev/null
-sed 's/@DOMAIN@/localhost/g' nginx.conf.in > conf/veyra.conf
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+  -addext 'subjectAltName=IP:127.0.0.1' -keyout cert/privkey.pem -out cert/fullchain.pem 2>/dev/null
+sed 's/@DOMAIN@/127.0.0.1/g' nginx.conf.in > conf/veyra.conf
 docker run -d --name veyra-https --network host \
-  -v "$PWD/conf:/etc/nginx/conf.d:ro" -v "$PWD/cert:/etc/letsencrypt/live/localhost:ro" nginx:stable-alpine
-curl -fsS --cacert cert/fullchain.pem --retry 10 --retry-connrefused --retry-delay 1 https://localhost/ -o /dev/null
-python3 "$scripts/check-vps.py" localhost cert/fullchain.pem
+  -v "$PWD/conf:/etc/nginx/conf.d:ro" -v "$PWD/cert:/etc/letsencrypt/live/127.0.0.1:ro" nginx:stable-alpine
+curl -fsS --cacert cert/fullchain.pem --retry 10 --retry-connrefused --retry-delay 1 https://127.0.0.1/ -o /dev/null
+python3 "$scripts/check-vps.py" 127.0.0.1 cert/fullchain.pem
 sudo /opt/veyra/backup.sh
 sudo docker compose --project-directory /opt/veyra exec -T db psql -U postgres -Atc \
   "select rolsuper from pg_roles where rolname='veyra'" | grep -x f
