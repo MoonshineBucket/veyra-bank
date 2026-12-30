@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Add a second HTTPS host to a Veyra IPv4 installation. Run as root on the VPS.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $EUID == 0 && $# == 1 ]] || fail 'Usage: sudo bash add-domain.sh example.org'
+domain=$1
+[[ $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ && ${#domain} -le 253 ]] ||
+  fail 'Expected a lowercase DNS name without protocol, port or path.'
+cd /opt/veyra
+exec 9>/run/lock/veyra-add-domain.lock
+flock -n 9 || fail 'Another domain setup is already running.'
+ip=$(sed -n 's/^VEYRA_CERT_NAME=//p' certificate.env)
+site=/etc/nginx/conf.d/veyra.conf
+# IP clients often omit SNI. Load the IP site first so it keeps the default certificate.
+extra=/etc/nginx/conf.d/zz-veyra-domain.conf
+units=/etc/systemd/system
+unit=veyra-domain-renew
+webroot=/var/www/veyra-acme
+[[ -x acme/bin/certbot && -d $webroot && $ip =~ ^[0-9.]+$ ]] ||
+  fail 'An existing Veyra IP installation with HTTPS is required.'
+cmp -s "$site" <(sed "s/@DOMAIN@/$ip/g" nginx.conf.in) ||
+  fail 'The IP site differs from the Veyra template. No changes made.'
+systemctl is-active --quiet nginx || fail 'Check Nginx.'
+systemctl is-active --quiet veyra-renew.timer || fail 'Check the original renewal timer.'
+nginx -t
+python3 - "$domain" "$ip" <<'PY'
+import ipaddress, socket, sys
+name, address = sys.argv[1:]
+expected = str(ipaddress.IPv4Address(address))
+try:
+    found = {item[4][0] for item in socket.getaddrinfo(name, 80, type=socket.SOCK_STREAM)}
+except OSError as error:
+    sys.exit(f"DNS is not ready for {name}: {error}. Retry later.")
+if found != {expected}:
+    sys.exit(f"DNS for {name} must point only to {expected}. Found: {sorted(found)}. Check A and AAAA.")
+PY
+
+# The original IP file owns the shared map and request limits. Only clone its
+# virtual hosts, so the two names share limits without redefining Nginx zones.
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+sed -n '/^server {$/,$p' nginx.conf.in | sed "s/@DOMAIN@/$domain/g" > "$work/site"
+[[ $(grep -Fc "server_name $domain;" "$work/site") == 2 ]] || fail 'Unsupported Nginx template.'
+sed "s|^EnvironmentFile=/opt/veyra/certificate.env$|Environment=VEYRA_CERT_NAME=$domain|" \
+  "$units/veyra-renew.service" > "$work/service"
+grep -Fxq "Environment=VEYRA_CERT_NAME=$domain" "$work/service" || fail 'Unexpected renewal service.'
+cat > "$work/timer" <<'UNIT'
+[Unit]
+Description=Check the Veyra domain certificate twice daily
+
+[Timer]
+OnCalendar=*-*-* 02,14:10:00 UTC
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+check_site() {
+  local host=$1 path
+  for path in / /mobile/api/v1/demo/statement; do
+    curl --noproxy '*' -fsS --max-time 12 --retry 4 --retry-all-errors \
+      --connect-to "$host:443:127.0.0.1:443" "https://$host$path" -o /dev/null || return 1
+  done
+}
+check_site "$ip"
+files=("$extra" "$units/$unit.service" "$units/$unit.timer")
+sources=("$work/site" "$work/service" "$work/timer")
+for i in 0 1 2; do
+  file=${files[i]}
+  if [[ -e $file || -L $file ]]; then
+    [[ ! -L $file ]] && cmp -s "${sources[i]}" "$file" || fail "Refusing to overwrite $file"
+  fi
+done
+
+# The original default HTTP virtual host already serves the ACME webroot.
+# Avoid changing the working site until the CA has issued the new certificate.
+acme/bin/certbot certonly --webroot -w "$webroot" --non-interactive \
+  --keep-until-expiring --cert-name "$domain" -d "$domain"
+created=()
+started=0
+rollback() {
+  local result=$?
+  set +e
+  if (( result != 0 )); then
+    if (( started )); then systemctl disable --now "$unit.timer"; fi
+    for file in "${created[@]}"; do rm -f -- "$file"; done
+    systemctl daemon-reload
+    nginx -t && systemctl reload nginx
+    echo 'Domain setup failed. The original IP configuration was preserved.' >&2
+  fi
+  rm -rf -- "$work"
+  exit "$result"
+}
+trap rollback EXIT
+for i in 0 1 2; do
+  file=${files[i]}
+  if [[ ! -e $file ]]; then
+    created+=("$file")
+    install -m 644 "${sources[i]}" "$file"
+  fi
+done
+nginx -t
+systemctl daemon-reload
+systemctl reload nginx
+check_site "$domain"
+check_site "$ip"
+if ! systemctl is-enabled --quiet "$unit.timer"; then started=1; fi
+systemctl enable --now "$unit.timer"
+systemctl is-active --quiet "$unit.timer"
+printf 'https://%s/\nEXPO_PUBLIC_API_URL=https://%s/mobile/api/v1\n' "$domain" "$domain"
