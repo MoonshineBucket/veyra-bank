@@ -55,7 +55,7 @@ ssh root@SERVER_IP 'bash /root/add-domain.sh example.org'
 
 Сценарий проверяет DNS и исходный сайт, получает сертификат через установленный Certbot и добавляет конфигурацию `/etc/nginx/conf.d/zz-veyra-domain.conf`. Отдельный таймер `veyra-domain-renew.timer` проверяет продление дважды в день. Настройки HTTPS по IP, контейнеры и база остаются на месте. При первом подключении скрипт убирает созданные им файлы Nginx и systemd, если проверка не прошла. Если вы меняли конфигурацию Nginx вручную, проверьте её перед запуском.
 
-3. Проверьте с внешнего устройства `https://example.org/` и прежний адрес. Для домена потребуется новый вход в браузере. На сервере можно проверить продление командой `/opt/veyra/acme/bin/certbot renew --cert-name example.org --dry-run`.
+3. Дождитесь сообщения `HTTPS OK` и двух строк с адресами сайта и мобильного API. Во время перезагрузки Nginx ещё может отдавать предыдущий сертификат. Установщик повторяет запросы с проверкой TLS. Если проверка так и не прошла, он сообщает об ошибке и завершает работу. Проверьте с внешнего устройства `https://example.org/` и прежний адрес. Для домена потребуется новый вход в браузере. На сервере можно проверить продление командой `/opt/veyra/acme/bin/certbot renew --cert-name example.org --dry-run`.
 4. Для новой онлайн-сборки Android укажите в поле `server` имя домена без протокола и пути.
 
 ## Проверка и мобильное приложение
@@ -63,7 +63,7 @@ ssh root@SERVER_IP 'bash /root/add-domain.sh example.org'
 - Сайт открывается по адресу `https://SERVER_IP/`. Браузер использует маршруты `/api/v1` с HttpOnly-cookies и `/wallet-live`.
 - Мобильное приложение обращается к `https://SERVER_IP/mobile/api/v1` с токеном в заголовке Authorization. Уведомления об изменениях поступают через `/mobile/wallet-live`. Оба WebSocket-маршрута используют одноразовый билет.
 - Для проверки с компьютера запустите из исходников `python3 scripts/check-vps.py SERVER_IP`. Проверка создаёт два гостевых кошелька и завершает обе сессии.
-- Чтобы получить APK для телефона, откройте [Android demo APK](https://github.com/MoonshineBucket/veyra-bank/actions/workflows/android.yml), выберите **Run workflow**, ветку `master` и введите в `server` IP-адрес без протокола и пути. Дождитесь проверки на эмуляторе и скачайте `veyra-android-online-…`. Пустое поле оставляет сборку для USB. Для локальной сборки укажите `EXPO_PUBLIC_API_URL=https://SERVER_IP/mobile/api/v1` перед запуском `bash scripts/build-apk.sh`.
+- Чтобы получить APK для телефона, откройте [Android demo APK](https://github.com/MoonshineBucket/veyra-bank/actions/workflows/android.yml), выберите **Run workflow**, ветку `master` и введите в `server` основной домен или публичный IPv4 без протокола и пути. Дождитесь проверки на эмуляторе и скачайте `veyra-android-online-…`. Пустое поле оставляет сборку для USB. Для локальной сборки укажите `EXPO_PUBLIC_API_URL=https://example.org/mobile/api/v1` со своим доменом перед запуском `bash scripts/build-apk.sh`.
 
 ## Автоматические обновления
 

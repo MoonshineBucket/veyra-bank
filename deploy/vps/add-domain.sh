@@ -113,11 +113,19 @@ RandomizedDelaySec=900
 WantedBy=timers.target
 UNIT
 
+# Nginx may briefly serve the previous certificate during a graceful reload.
+# Keep verification enabled on every retry and report the final curl result.
+probe_https() {
+  local host=$1 path=$2 format=${3:-}
+  curl --noproxy '*' -fs --max-time 12 --retry 4 --retry-all-errors \
+    --connect-to "$host:443:127.0.0.1:443" "https://$host$path" -o /dev/null \
+    -w "$format"'%{onerror}%{stderr}HTTPS check failed for %{url_effective} (curl %{exitcode}): %{errormsg}\n'
+}
+
 check_site() {
   local host=$1 path
   for path in / /mobile/api/v1/demo/statement; do
-    curl --noproxy '*' -fsS --max-time 12 --retry 4 --retry-all-errors \
-      --connect-to "$host:443:127.0.0.1:443" "https://$host$path" -o /dev/null || return 1
+    probe_https "$host" "$path" || return 1
   done
 }
 check_site "$ip"
@@ -162,14 +170,14 @@ done
 nginx -t
 systemctl daemon-reload
 systemctl reload nginx
+echo 'Waiting for Nginx to serve the new certificate...'
 check_site "$domain"
 check_site "$ip"
 if (( ${#names[@]} == 2 )); then
-  redirect=$(curl --noproxy '*' -fsS --max-time 12 --retry 4 --retry-all-errors \
-    --connect-to "www.$domain:443:127.0.0.1:443" "https://www.$domain/test?check=1" \
-    -o /dev/null -w '%{http_code} %{redirect_url}')
+  redirect=$(probe_https "www.$domain" '/test?check=1' '%{http_code} %{redirect_url}')
   [[ $redirect == "308 https://$domain/test?check=1" ]] || fail 'Unexpected HTTPS redirect for www.'
 fi
+echo "HTTPS OK: ${names[*]} (site and mobile API on $domain)"
 if ! systemctl is-enabled --quiet "$unit.timer"; then started=1; fi
 systemctl enable --now "$unit.timer"
 systemctl is-active --quiet "$unit.timer"
