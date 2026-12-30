@@ -4,10 +4,16 @@ set -euo pipefail
 export LC_ALL=C
 umask 022
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $EUID == 0 && $# == 1 ]] || fail 'Usage: sudo bash add-domain.sh example.org'
+[[ $EUID == 0 && ( $# == 1 || ( $# == 2 && ${2:-} == --www ) ) ]] ||
+  fail 'Usage: sudo bash add-domain.sh example.org [--www]'
 domain=$1
 [[ $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ && ${#domain} -le 253 ]] ||
   fail 'Expected a lowercase DNS name without protocol, port or path.'
+names=("$domain")
+if [[ ${2:-} == --www ]]; then
+  [[ $domain != www.* && ${#domain} -le 249 ]] || fail 'Pass the root domain with --www.'
+  names+=("www.$domain")
+fi
 cd /opt/veyra
 exec 9>/run/lock/veyra-add-domain.lock
 flock -n 9 || fail 'Another domain setup is already running.'
@@ -25,16 +31,17 @@ cmp -s "$site" <(sed "s/@DOMAIN@/$ip/g" nginx.conf.in) ||
 systemctl is-active --quiet nginx || fail 'Check Nginx.'
 systemctl is-active --quiet veyra-renew.timer || fail 'Check the original renewal timer.'
 nginx -t
-python3 - "$domain" "$ip" <<'PY'
+python3 - "$ip" "${names[@]}" <<'PY'
 import ipaddress, socket, sys
-name, address = sys.argv[1:]
-expected = str(ipaddress.IPv4Address(address))
-try:
-    found = {item[4][0] for item in socket.getaddrinfo(name, 80, type=socket.SOCK_STREAM)}
-except OSError as error:
-    sys.exit(f"DNS is not ready for {name}: {error}. Retry later.")
-if found != {expected}:
-    sys.exit(f"DNS for {name} must point only to {expected}. Found: {sorted(found)}. Check A and AAAA.")
+expected = str(ipaddress.IPv4Address(sys.argv[1]))
+for name in sys.argv[2:]:
+    try:
+        found = {item[4][0] for item in socket.getaddrinfo(name, 80, type=socket.SOCK_STREAM)}
+    except OSError as error:
+        sys.exit(f"DNS is not ready for {name}: {error}. Retry later.")
+    if found != {expected}:
+        sys.exit(f"DNS for {name} must point only to {expected}. Found: {sorted(found)}. Check A and AAAA.")
+    print(f"DNS OK: {name} -> {expected}")
 PY
 
 # The original IP file owns the shared map and request limits. Only clone its
@@ -43,6 +50,26 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 sed -n '/^server {$/,$p' nginx.conf.in | sed "s/@DOMAIN@/$domain/g" > "$work/site"
 [[ $(grep -Fc "server_name $domain;" "$work/site") == 2 ]] || fail 'Unsupported Nginx template.'
+if (( ${#names[@]} == 2 )); then
+  # Serve the ACME challenge on both names, then redirect to one fixed origin.
+  cat >> "$work/site" <<EOF
+
+server {
+    listen 80;
+    listen [::]:80;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.$domain;
+    ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$domain/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    access_log off;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/veyra-acme; }
+    location / { return 308 https://$domain\$request_uri; }
+}
+EOF
+fi
 sed "s|^EnvironmentFile=/opt/veyra/certificate.env$|Environment=VEYRA_CERT_NAME=$domain|" \
   "$units/veyra-renew.service" > "$work/service"
 grep -Fxq "Environment=VEYRA_CERT_NAME=$domain" "$work/service" || fail 'Unexpected renewal service.'
@@ -78,8 +105,10 @@ done
 
 # The original default HTTP virtual host already serves the ACME webroot.
 # Avoid changing the working site until the CA has issued the new certificate.
+identifiers=()
+for name in "${names[@]}"; do identifiers+=(-d "$name"); done
 acme/bin/certbot certonly --webroot -w "$webroot" --non-interactive \
-  --keep-until-expiring --cert-name "$domain" -d "$domain"
+  --keep-until-expiring --cert-name "$domain" "${identifiers[@]}"
 created=()
 started=0
 rollback() {
@@ -108,6 +137,12 @@ systemctl daemon-reload
 systemctl reload nginx
 check_site "$domain"
 check_site "$ip"
+if (( ${#names[@]} == 2 )); then
+  redirect=$(curl --noproxy '*' -fsS --max-time 12 --retry 4 --retry-all-errors \
+    --connect-to "www.$domain:443:127.0.0.1:443" "https://www.$domain/test?check=1" \
+    -o /dev/null -w '%{http_code} %{redirect_url}')
+  [[ $redirect == "308 https://$domain/test?check=1" ]] || fail 'Unexpected HTTPS redirect for www.'
+fi
 if ! systemctl is-enabled --quiet "$unit.timer"; then started=1; fi
 systemctl enable --now "$unit.timer"
 systemctl is-active --quiet "$unit.timer"
