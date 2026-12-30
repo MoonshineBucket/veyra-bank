@@ -1,6 +1,8 @@
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
+  // Only the VPS package needs a self-contained Node server.
+  output: process.env.VEYRA_STANDALONE === '1' ? 'standalone' : undefined,
   transpilePackages: ['@veyra/api-client'],
   experimental: { useTypeScriptCli: false },
   async rewrites() {

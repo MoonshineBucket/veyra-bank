@@ -1,0 +1,64 @@
+# Installed in the http context. Keep bearer credentials and WS tickets out of logs.
+limit_req_zone $binary_remote_addr zone=veyra_clients:5m rate=12r/s;
+map $uri $veyra_signin {
+    default "";
+    ~^/(mobile/)?api/v1/auth/(login|register|demo)/?$ $binary_remote_addr;
+}
+limit_req_zone $veyra_signin zone=veyra_logins:2m rate=10r/m;
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name @DOMAIN@;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/veyra-acme; }
+    location / { return 308 https://@DOMAIN@$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name @DOMAIN@;
+    ssl_certificate /etc/letsencrypt/live/@DOMAIN@/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/@DOMAIN@/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    if ($host != @DOMAIN@) { return 421; }
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    client_max_body_size 128k;
+    limit_req_status 429;
+    limit_req zone=veyra_clients burst=60 nodelay;
+    limit_req zone=veyra_logins burst=8 nodelay;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header Forwarded "";
+    proxy_set_header Connection "";
+    proxy_connect_timeout 4s;
+    proxy_read_timeout 30s;
+
+    # Browser session cookies are handled exclusively by Next.js.
+    location / { proxy_pass http://127.0.0.1:3100; }
+
+    # Expo uses bearer tokens. Strip only the public /mobile prefix.
+    location ^~ /mobile/api/v1/ {
+        proxy_set_header Cookie "";
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_pass http://127.0.0.1:8190/api/v1/;
+    }
+
+    location ~ ^/(mobile/)?wallet-live$ {
+        access_log off;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 1h;
+        rewrite ^ /wallet-live break;
+        proxy_pass http://127.0.0.1:8190;
+    }
+}

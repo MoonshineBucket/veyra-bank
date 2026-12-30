@@ -69,3 +69,44 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      - name: Package & test the VPS build over HTTPS
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        run: |
+          VEYRA_STANDALONE=1 pnpm build:web
+          bash scripts/package-vps.sh
+          bash scripts/test-vps.sh
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        with:
+          name: veyra-vps-${{ github.sha }}
+          path: |
+            dist/veyra-vps.tar.gz
+            dist/veyra-vps.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.VEYRA_AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency:
+      group: veyra-vps
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: veyra-vps-${{ github.sha }}
+          path: dist
+      - name: Send only the tested binaries over pinned SSH
+        env:
+          VPS_HOST: ${{ vars.VEYRA_HOST }}
+          VPS_PORT: ${{ vars.VEYRA_PORT || '22' }}
+          VPS_KEY: ${{ secrets.VEYRA_DEPLOY_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VEYRA_KNOWN_HOSTS }}
+        run: bash scripts/deploy-vps.sh

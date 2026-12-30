@@ -1,0 +1,86 @@
+name: veyra
+x-service: &base
+  restart: unless-stopped
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    <<: *base
+    image: postgres:17-alpine
+    mem_limit: 352m
+    command: ["postgres", "-c", "shared_buffers=80MB", "-c", "max_connections=30", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB"]
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:?missing DB_ADMIN_PASSWORD}
+      APP_DB_PASSWORD: ${DB_PASSWORD:?missing DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/10-veyra.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U veyra -d veyra"]
+      interval: 4s
+      timeout: 3s
+      retries: 25
+    networks: [database]
+
+  api:
+    <<: *base
+    image: eclipse-temurin:25-jre
+    user: "10001:10001"
+    mem_limit: 768m
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=48m,mode=1777"]
+    command: ["java", "-Xms96m", "-Xmx384m", "-XX:ActiveProcessorCount=1", "-XX:+UseSerialGC", "-jar", "/app/veyra.jar"]
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/veyra
+      SPRING_DATASOURCE_USERNAME: veyra
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?missing DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: "5"
+      SPRING_DATASOURCE_HIKARI_MINIMUMIDLE: "1"
+      SERVER_TOMCAT_THREADS_MAX: "24"
+      SERVER_TOMCAT_THREADS_MINSPARE: "2"
+      VEYRA_PUSH_KEYFILE: /state/webpush.jwk
+    ports: ["127.0.0.1:8190:8090"]
+    volumes:
+      - ./current/api.jar:/app/veyra.jar:ro
+      - ./push:/state
+    networks: [database, app]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    <<: *base
+    image: node:24-bookworm-slim
+    user: "node"
+    working_dir: /app/web
+    mem_limit: 320m
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777", "/app/web/.next/cache:size=32m,uid=1000,gid=1000"]
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=192
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      NEXT_TELEMETRY_DISABLED: "1"
+      VEYRA_API_URL: http://api:8090
+    command: ["node", "server.js"]
+    volumes:
+      - ./current/site:/app:ro
+    ports: ["127.0.0.1:3100:3000"]
+    networks: [app]
+
+networks:
+  database:
+    internal: true
+  app:
+
+volumes:
+  pgdata:
